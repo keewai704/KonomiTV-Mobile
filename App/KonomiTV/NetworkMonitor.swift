@@ -1,31 +1,22 @@
-import Foundation
 import Network
 import Observation
 
-/// App-wide network path monitor.
-///
-/// Playback picks the cellular quality profile when the device is on a mobile
-/// connection. Wi-Fi and wired Ethernet always count as the regular profile
-/// (the web client calls it Wi-Fi 回線時).
-@MainActor
+/// モバイル回線かどうか (画質の切り替えに使う)。
 @Observable
 final class NetworkMonitor {
-    private(set) var isCellular = false
-
+    static let shared = NetworkMonitor()
+    private(set) var isExpensive = false
+    private(set) var isConnected = true
     @ObservationIgnored private let monitor = NWPathMonitor()
-    @ObservationIgnored private let queue = DispatchQueue(
-        label: "com.github.keewai704.KonomiTV.network-monitor"
-    )
 
-    init() {
-        monitor.pathUpdateHandler = { [weak self] path in
-            let isCellular = path.usesInterfaceType(.cellular)
-                && !path.usesInterfaceType(.wifi)
-                && !path.usesInterfaceType(.wiredEthernet)
+    private init() {
+        monitor.pathUpdateHandler = { @Sendable path in
+            let expensive = path.isExpensive, connected = path.status == .satisfied
             Task { @MainActor in
-                self?.isCellular = isCellular
+                NetworkMonitor.shared.isExpensive = expensive
+                NetworkMonitor.shared.isConnected = connected
             }
         }
-        monitor.start(queue: queue)
+        monitor.start(queue: DispatchQueue(label: "NetworkMonitor"))
     }
 }

@@ -1,91 +1,76 @@
 import Foundation
+import KonomiCore
 
-/// Japanese date, time and duration formatting.
-///
-/// Formatters are created per call so that no non-`Sendable` state is shared
-/// between tasks (Swift 6 strict concurrency).
-enum Formatters {
-    static func dateTime(_ date: Date) -> String {
-        formatter("M/d(E) HH:mm").string(from: date)
+extension Date {
+    private static let tokyo = TimeZone(identifier: "Asia/Tokyo") ?? .current
+
+    private static func style(_ f: String) -> DateFormatter {
+        let d = DateFormatter()
+        d.locale = Locale(identifier: "ja_JP")
+        d.timeZone = tokyo
+        d.dateFormat = f
+        return d
     }
 
-    static func date(_ date: Date) -> String {
-        formatter("M/d(E)").string(from: date)
-    }
+    private static let hm = style("H:mm")
+    private static let mdw = style("M/d(E)")
+    private static let mdwhm = style("M/d(E) H:mm")
+    private static let ymdwhm = style("yyyy/M/d(E) H:mm")
 
-    static func time(_ date: Date) -> String {
-        formatter("HH:mm").string(from: date)
-    }
+    var hourMinute: String { Self.hm.string(from: self) }
+    var monthDayWeekday: String { Self.mdw.string(from: self) }
+    var shortDateTime: String { Self.mdwhm.string(from: self) }
+    var longDateTime: String { Self.ymdwhm.string(from: self) }
 
-    /// `HH:mm:ss` for comment lists. With `use28HourClock`, hours 0–3 are
-    /// shown as 24–27, like the web client's `Utils.apply28HourClock()`.
-    static func clock(_ date: Date, use28HourClock: Bool = false) -> String {
-        let text = formatter("HH:mm:ss").string(from: date)
-        guard use28HourClock else { return text }
-        let parts = text.split(separator: ":")
-        guard parts.count == 3, let hour = Int(parts[0]), hour >= 0, hour <= 3 else {
-            return text
-        }
-        return "\(hour + 24):\(parts[1]):\(parts[2])"
-    }
+    /// 東京時間の時 (0–23)。
+    var tokyoHour: Int { Calendar.tokyo.component(.hour, from: self) }
+}
 
-    static func timeRange(start: Date, end: Date) -> String {
-        "\(time(start))〜\(time(end))"
-    }
+extension Calendar {
+    static let tokyo: Calendar = {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "Asia/Tokyo") ?? .current
+        c.locale = Locale(identifier: "ja_JP")
+        return c
+    }()
+}
 
-    /// `5400` → `1時間30分`, `150` → `2分`, `30` → `30秒`.
+enum Format {
+    static func timeRange(_ start: Date, _ end: Date) -> String { "\(start.hourMinute) 〜 \(end.hourMinute)" }
+
+    /// 57分、1時間54分 のような長さ。
     static func duration(_ seconds: Double) -> String {
-        let total = Int(seconds.rounded())
-        guard total > 0 else { return "0分" }
-
-        let hours = total / 3600
-        let minutes = (total % 3600) / 60
-
-        if hours > 0 {
-            return minutes > 0 ? "\(hours)時間\(minutes)分" : "\(hours)時間"
-        }
-        if minutes > 0 {
-            return "\(minutes)分"
-        }
-        return "\(total)秒"
+        let m = Int((seconds / 60).rounded())
+        if m < 60 { return "\(m)分" }
+        return m % 60 == 0 ? "\(m / 60)時間" : "\(m / 60)時間\(m % 60)分"
     }
 
-    /// `90` → `01:30`. Used for comment times when the recording start time
-    /// is unknown.
-    static func offset(_ seconds: Double) -> String {
-        let total = max(Int(seconds.rounded()), 0)
-        return String(format: "%02d:%02d", total / 60, total % 60)
+    /// 再生位置 1:02:03 / 2:03。
+    static func clock(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "--:--" }
+        let s = Int(seconds)
+        return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s % 3600 / 60, s % 60)
+                         : String(format: "%d:%02d", s / 60, s % 60)
     }
 
-    /// `1000001000` → `953.67 MB`.
-    static func bytes(_ value: Int?) -> String {
-        guard let value, value > 0 else { return "不明" }
-
-        let units = ["B", "KB", "MB", "GB", "TB"]
-        var amount = Double(value)
-        var index = 0
-        while amount >= 1024, index < units.count - 1 {
-            amount /= 1024
-            index += 1
-        }
-        if index == 0 {
-            return "\(Int(amount)) \(units[index])"
-        }
-        return String(format: "%.2f %@", amount, units[index])
+    static func bytes(_ n: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file)
     }
 
-    /// `0.42` → `42%`.
-    static func percent(_ progress: Double) -> String {
-        let clamped = min(max(progress, 0), 1)
-        return "\(Int((clamped * 100).rounded()))%"
-    }
+    static func count(_ n: Int) -> String { n.formatted(.number.locale(Locale(identifier: "ja_JP"))) }
+}
 
-    private static func formatter(_ format: String) -> DateFormatter {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "ja_JP")
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.timeZone = .current
-        formatter.dateFormat = format
-        return formatter
+extension Program {
+    var timeRange: String { Format.timeRange(startTime, endTime) }
+    var genreMajor: GenreMajor? { genres.first.flatMap { GenreMajor(rawValue: $0.major) } }
+}
+
+extension RecordedProgram {
+    var channelAndDate: String {
+        [channel?.name, startTime.shortDateTime].compactMap { $0 }.joined(separator: "・")
     }
+}
+
+extension Channel {
+    var numberLabel: String { "Ch \(channelNumber)" }
 }
