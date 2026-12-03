@@ -30,6 +30,11 @@ targets:
       - path: App/KonomiTV
         excludes:
           - "Info.plist"
+          - "Resources/BML/**"
+      # データ放送のページ (BML/ でビルドしたもの)。フォルダーのまま入れる。
+      - path: App/KonomiTV/Resources/BML
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: KonomiCore
       # scripts/fetch-vlckit.py が取得する。VLCKit 4 は LGPL-2.1 なので動的フレームワークとして埋め込む。

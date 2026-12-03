@@ -9,6 +9,7 @@ struct PlayerScreen: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var comments = LiveCommentSession()
     @State private var livePlayer = LivePlayer()
+    @State private var bml = DataBroadcasting()
     @State private var video = VideoSession()
     @State private var captureMessage: String?
     @State private var capturing = false
@@ -69,6 +70,7 @@ struct PlayerScreen: View {
         .onDisappear {
             livePlayer.stop()
             comments.stop()
+            bml.stop()
         }
     }
 
@@ -95,11 +97,22 @@ struct PlayerScreen: View {
         }
     }
 
+    private func startBML(_ channel: LiveChannel) {
+        guard let c = model.client else { return }
+        bml.start(channel: channel.channel, quality: liveQuality, client: c)
+    }
+
+    private var liveQuality: String {
+        let q = NetworkMonitor.shared.isExpensive ? settings.liveQualityCellular : settings.liveQualityWiFi
+        return q == .original || !settings.preferHEVC ? q.rawValue : q.rawValue + "-hevc"
+    }
+
     private func startLive(_ channel: LiveChannel) {
         guard let c = model.client else { return }
-        let q = NetworkMonitor.shared.isExpensive ? settings.liveQualityCellular : settings.liveQualityWiFi
-        let quality = q == .original || !settings.preferHEVC ? q.rawValue : q.rawValue + "-hevc"
-        livePlayer.play(c.liveStreamURL(displayChannelID: channel.channel.displayChannelID, quality: quality))
+        let quality = liveQuality
+        livePlayer.showsCaptions = settings.showsCaptions
+        livePlayer.play(c.liveStreamURL(displayChannelID: channel.channel.displayChannelID, quality: quality),
+                        captionFontRounded: settings.captionFontRounded, captionBackground: settings.captionBackground)
         comments.start(channelID: channel.channel.id, client: c, settings: settings)
         NowPlaying.update(title: channel.programPresent?.title ?? channel.channel.name, subtitle: channel.channel.name, duration: nil)
     }
@@ -107,7 +120,10 @@ struct PlayerScreen: View {
     @ViewBuilder private var player: some View {
         switch item {
         case .video: VideoPlayerView(session: video)
-        case .live(let c): LivePlayerView(channel: c, player: livePlayer, comments: comments) { startLive(c) }
+        case .live(let c):
+            LivePlayerView(channel: c, player: livePlayer, comments: comments, bml: bml, startBML: { startBML(c) }) {
+                startLive(c)
+            }
         }
     }
 

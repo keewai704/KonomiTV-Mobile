@@ -12,6 +12,8 @@ final class LivePlayer {
     private(set) var state: State = .loading
     private(set) var audioTracks: [String] = []
     private(set) var selectedAudio = 0
+    private(set) var hasCaptions = false
+    var showsCaptions = false { didSet { applyCaptions() } }
     var isMuted = false { didSet { player.audio?.isMuted = isMuted } }
 
     @ObservationIgnored let view = UIView()
@@ -32,11 +34,15 @@ final class LivePlayer {
         player.delegate = proxy
     }
 
-    func play(_ url: URL) {
+    func play(_ url: URL, captionFontRounded: Bool = true, captionBackground: Bool = false) {
         state = .loading
         guard let media = VLCMedia(url: url) else { state = .failed("URL を開けません。"); return }
         media.addOption(":network-caching=1500")
         media.addOption(":live-caching=1500")
+        media.addOption(":avcodec-hw=any")
+        // 字幕は libaribcaption で描く
+        media.addOption(":aribcaption-font=\(captionFontRounded ? "Hiragino Maru Gothic ProN" : "Hiragino Sans")")
+        if !captionBackground { media.addOption(":aribcaption-ignore-background") }
         player.media = media
         player.play()
     }
@@ -46,6 +52,11 @@ final class LivePlayer {
     }
 
     func stop() { player.stop() }
+
+    private func applyCaptions() {
+        if showsCaptions, let t = player.textTracks.first { t.isSelectedExclusively = true }
+        else { player.deselectAllTextTracks() }
+    }
 
     func selectAudio(_ index: Int) {
         let tracks = player.audioTracks
@@ -75,6 +86,8 @@ final class LivePlayer {
             audioTracks = player.audioTracks.enumerated().map { i, t in
                 t.trackName.isEmpty ? (i == 0 ? "主音声" : "副音声") : t.trackName
             }
+            hasCaptions = !player.textTracks.isEmpty
+            applyCaptions()
         case .paused: state = .paused
         case .error: state = .failed("再生できませんでした。")
         case .stopped where state == .loading: state = .failed("放送を受信できませんでした。")
@@ -110,13 +123,27 @@ struct LivePlayerView: View {
     let channel: LiveChannel
     let player: LivePlayer
     let comments: LiveCommentSession
+    let bml: DataBroadcasting
+    var startBML: () -> Void
     var retry: () -> Void
+    @Environment(AppSettings.self) private var settings
     @State private var showsControls = true
+    @State private var showsRemote = false
     @State private var hideTask: Task<Void, Never>?
 
     var body: some View {
         ZStack {
-            VLCSurface(view: player.view)
+            GeometryReader { geo in
+                // データ放送が映像の位置を決めているときは、その矩形に映像を収める
+                let r = bml.state == .visible ? bml.videoRect : nil
+                VLCSurface(view: player.view)
+                    .frame(width: geo.size.width * (r?.width ?? 1), height: geo.size.height * (r?.height ?? 1))
+                    .offset(x: geo.size.width * (r?.minX ?? 0), y: geo.size.height * (r?.minY ?? 0))
+                    .onChange(of: geo.size, initial: true) { _, size in bml.resize(size) }
+            }
+            DataBroadcastingLayer(controller: bml)
+                .opacity(bml.state == .visible ? 1 : 0)
+                .allowsHitTesting(false)
             CommentOverlay(session: comments)
             switch player.state {
             case .loading:
@@ -138,6 +165,7 @@ struct LivePlayerView: View {
         .contentShape(.rect)
         .onTapGesture { withAnimation { showsControls.toggle() }; scheduleHide() }
         .onAppear(perform: scheduleHide)
+        .sheet(isPresented: $showsRemote) { RemoteControlSheet(controller: bml) }
     }
 
     private var controls: some View {
@@ -147,16 +175,41 @@ struct LivePlayerView: View {
                 Button { player.togglePause() } label: {
                     Image(systemName: player.state == .paused ? "play.fill" : "pause.fill").frame(width: 28, height: 28)
                 }
+                .accessibilityLabel(player.state == .paused ? "再生" : "一時停止")
                 Button { player.isMuted.toggle() } label: {
                     Image(systemName: player.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill").frame(width: 28, height: 28)
                 }
+                .accessibilityLabel(player.isMuted ? "消音を解除" : "消音")
                 Spacer()
+                Button { player.showsCaptions.toggle() } label: {
+                    Image(systemName: player.showsCaptions ? "captions.bubble.fill" : "captions.bubble").frame(width: 28, height: 28)
+                }
+                .accessibilityLabel(player.showsCaptions ? "字幕を隠す" : "字幕を表示")
+                if settings.dataBroadcastingEnabled {
+                    Button {
+                        if bml.state == .off { startBML() } else { bml.press("d") }
+                        if bml.state == .visible { showsRemote = true }
+                    } label: {
+                        Group {
+                            if bml.state == .loading { ProgressView() } else { Text("d").font(.headline) }
+                        }
+                        .frame(width: 28, height: 28)
+                    }
+                    .accessibilityLabel("データ放送")
+                    if bml.state == .visible {
+                        Button { showsRemote = true } label: {
+                            Image(systemName: "av.remote").frame(width: 28, height: 28)
+                        }
+                        .accessibilityLabel("リモコン")
+                    }
+                }
                 if player.audioTracks.count > 1 {
                     Menu {
                         ForEach(player.audioTracks.indices, id: \.self) { i in
                             Button(player.audioTracks[i]) { player.selectAudio(i) }
                         }
                     } label: { Image(systemName: "waveform").frame(width: 28, height: 28) }
+                .accessibilityLabel("音声")
                 }
             }
             .buttonStyle(.glass)
