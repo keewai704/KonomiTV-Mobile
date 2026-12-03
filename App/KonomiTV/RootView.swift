@@ -115,7 +115,7 @@ struct MainTabs: View {
         .tabViewStyle(.sidebarAdaptable)
         .tabViewCustomization($customization)
         .fullScreenCover(item: $model.playing) { item in
-            PlayerScreen(item: item)
+            PlayerScreen(item: item).id(item.id)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await model.refresh() } }

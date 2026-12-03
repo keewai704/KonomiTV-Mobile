@@ -46,9 +46,10 @@ final class OfflineVideoStore {
     }
 
     func folder(for id: Int) -> URL { Self.root.appending(path: "\(id)", directoryHint: .isDirectory) }
-    func playlistURL(for id: Int) -> URL? {
+    /// 保存済みの番組のファイル (セグメントを順につないだ MPEG-TS)。libVLC でそのまま再生できる。
+    func fileURL(for id: Int) -> URL? {
         guard items.first(where: { $0.id == id })?.state == .done else { return nil }
-        return folder(for: id).appending(path: "index.m3u8")
+        return folder(for: id).appending(path: "video.ts")
     }
 
     var totalBytes: Int { items.reduce(0) { $0 + $1.bytes } }
@@ -117,7 +118,7 @@ final class OfflineVideoStore {
     }
 }
 
-/// 1 番組分のダウンロード。受信したそばからセグメントをファイルに書く。
+/// 1 番組分のダウンロード。受信したそばからセグメントを 1 つの MPEG-TS ファイルに書き足す。
 nonisolated final class OfflineDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     enum Event: Sendable {
         case started
@@ -131,7 +132,7 @@ nonisolated final class OfflineDownload: NSObject, URLSessionDataDelegate, @unch
     private let report: @Sendable (Event) -> Void
     private let lock = NSLock()
     private var parser = OfflineStreamParser()
-    private var segments: [(name: String, duration: Double)] = []
+    private var file: FileHandle?
     private var elapsed = 0.0
     private var bytes = 0
     private var failed = false
@@ -173,16 +174,19 @@ nonisolated final class OfflineDownload: NSObject, URLSessionDataDelegate, @unch
                 switch e {
                 case .metadata:
                     break
-                case .segment(let index, let d, let payload):
-                    let name = "\(index).ts"
-                    try payload.write(to: folder.appending(path: name))
-                    segments.append((name, d))
+                case .segment(_, let d, let payload):
+                    if file == nil {
+                        let url = folder.appending(path: "video.ts")
+                        FileManager.default.createFile(atPath: url.path, contents: nil)
+                        file = try FileHandle(forWritingTo: url)
+                    }
+                    try file?.write(contentsOf: payload)
                     elapsed += d
                     bytes += payload.count
                     report(.progress(min(elapsed / duration, 0.99), bytes))
                 case .end:
-                    let playlist = OfflineStreamParser.playlist(segments: segments)
-                    try Data(playlist.utf8).write(to: folder.appending(path: "index.m3u8"))
+                    try file?.close()
+                    file = nil
                     report(.finished(bytes))
                 }
             }

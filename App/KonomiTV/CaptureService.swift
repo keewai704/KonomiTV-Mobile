@@ -1,5 +1,3 @@
-import AVFoundation
-import CoreImage
 import KonomiCore
 import Photos
 import UIKit
@@ -32,21 +30,3 @@ enum CaptureService {
     }
 }
 
-/// AVPlayer の現在のフレームを取り出す。
-final class VideoFrameGrabber {
-    var output: AVPlayerItemVideoOutput?
-    private let context = CIContext()
-
-    func attach(to item: AVPlayerItem) {
-        let o = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
-        item.add(o)
-        output = o
-    }
-
-    func grab(at time: CMTime) -> UIImage? {
-        guard let output, let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) else { return nil }
-        let ci = CIImage(cvPixelBuffer: buffer)
-        guard let cg = context.createCGImage(ci, from: ci.extent) else { return nil }
-        return UIImage(cgImage: cg)
-    }
-}
