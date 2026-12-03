@@ -395,6 +395,10 @@ struct SearchScreen: View {
     @State private var programs: [Program]?
     @State private var shown: Program?
     @State private var searching = false
+    @State private var condition = ProgramSearchCondition()
+    @State private var editsCondition = false
+    @State private var channels: [Channel] = []
+    @State private var savesCondition = false
 
     var body: some View {
         List {
@@ -432,8 +436,43 @@ struct SearchScreen: View {
         }
         .onSubmit(of: .search) { Task { await search() } }
         .onChange(of: scope) { Task { await search() } }
+        .toolbar {
+            if scope == 1 {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("検索の条件", systemImage: "line.3.horizontal.decrease") { editsCondition = true }
+                }
+            }
+        }
         .sheet(item: $shown) { p in
             NavigationStack { ProgramDetailScreen(program: p) }.presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $editsCondition) {
+            NavigationStack {
+                Form {
+                    SearchConditionSections(condition: $condition, channels: channels)
+                    if model.isEDCB {
+                        Section {
+                            Button("この条件で自動予約を作成") { editsCondition = false; savesCondition = true }
+                        }
+                    }
+                }
+                .navigationTitle("番組検索の条件")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("検索") {
+                            query = condition.keyword
+                            editsCondition = false
+                            Task { await search() }
+                        }
+                        .buttonStyle(.glassProminent)
+                    }
+                }
+            }
+            .task { channels = (try? await model.client?.channels().all.map(\.channel)) ?? [] }
+        }
+        .sheet(isPresented: $savesCondition) {
+            NavigationStack { ConditionEditor(condition: nil, initial: condition) }
         }
     }
 
@@ -444,8 +483,9 @@ struct SearchScreen: View {
         if scope == 0 {
             videos = (try? await c.searchVideos(query))?.recordedPrograms ?? []
         } else {
-            var cond = ProgramSearchCondition()
+            var cond = condition
             cond.keyword = query
+            condition.keyword = query
             programs = (try? await c.searchPrograms(cond))?.programs ?? []
         }
     }

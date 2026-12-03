@@ -252,13 +252,14 @@ struct LiveInfoView: View {
             Picker("表示", selection: $tab) {
                 Text("番組").tag(0)
                 Text("コメント").tag(1)
+                Text("ツイート").tag(2)
             }
             .pickerStyle(.segmented)
             .padding([.horizontal, .top])
-            if tab == 0 {
-                ScrollView { ProgramInfo(channel: ch).padding() }
-            } else {
-                CommentPanel(session: comments)
+            switch tab {
+            case 0: ScrollView { ProgramInfo(channel: ch).padding() }
+            case 2: SocialPanel(hashtag: ChannelHashtag.hashtag(for: ch.channel.name) ?? "")
+            default: CommentPanel(session: comments)
             }
         }
         .task(id: channel.id) {

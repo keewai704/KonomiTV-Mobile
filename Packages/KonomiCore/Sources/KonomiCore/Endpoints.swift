@@ -271,6 +271,14 @@ public extension APIClient {
         try await get("/twitter/accounts/\(screenName)/timeline")
     }
 
+    func blueskySearch(handle: String, query: String) async throws -> TimelineTweetsResult {
+        try await get("/bluesky/accounts/\(handle)/search", query: ["query": query])
+    }
+
+    func blueskyTimeline(handle: String) async throws -> TimelineTweetsResult {
+        try await get("/bluesky/accounts/\(handle)/timeline")
+    }
+
     func postTweet(screenName: String, text: String, images: [Data]) async throws -> PostTweetResult {
         let m = Self.multipart(fields: ["tweet": text],
                                files: images.enumerated().map { ("images", "capture\($0.offset).jpg", "image/jpeg", $0.element) })

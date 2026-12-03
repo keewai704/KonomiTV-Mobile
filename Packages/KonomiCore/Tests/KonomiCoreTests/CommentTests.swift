@@ -33,3 +33,10 @@ struct CommentTests {
         #expect((arr[2]["thread"] as? [String: Any])?["res_from"] as? Int == -100)
     }
 }
+
+struct ChannelHashtagTests {
+    @Test func prefixMatch() {
+        #expect(ChannelHashtag.hashtag(for: "NHK総合1・東京") == "#nhk")
+        #expect(ChannelHashtag.hashtag(for: "存在しない局") == nil)
+    }
+}

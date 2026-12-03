@@ -298,9 +298,9 @@ struct ConditionEditor: View {
     @State private var error: String?
     @State private var confirmsDelete = false
 
-    init(condition: ReservationCondition?) {
+    init(condition: ReservationCondition?, initial: ProgramSearchCondition? = nil) {
         original = condition
-        _condition = State(initialValue: condition?.programSearchCondition ?? ProgramSearchCondition())
+        _condition = State(initialValue: condition?.programSearchCondition ?? initial ?? ProgramSearchCondition())
         _settings = State(initialValue: condition?.recordSettings ?? RecordSettings())
     }
 
