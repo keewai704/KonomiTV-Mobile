@@ -2,9 +2,14 @@ import KonomiCore
 import Observation
 import SwiftUI
 
+/// 流すコメントの出どころ (ライブのセッションか、録画番組の過去ログ)。
+protocol CommentSource: AnyObject {
+    func drainIncoming() -> [LiveComment]
+}
+
 /// ニコニコ実況のコメントを受信・投稿する (視聴セッションとコメントセッションの 2 本の WebSocket)。
 @Observable
-final class LiveCommentSession {
+final class LiveCommentSession: CommentSource {
     enum Status: Equatable { case idle, connecting, connected, failed(String) }
 
     private(set) var status: Status = .idle
@@ -164,7 +169,7 @@ final class LiveCommentSession {
 
 /// 弾幕の描画。各コメントの位置は受け取った時刻から計算し、Canvas でまとめて描く。
 struct CommentOverlay: View {
-    let session: LiveCommentSession
+    let session: any CommentSource
     @Environment(AppSettings.self) private var settings
     @State private var lanes = CommentLanes()
 
@@ -319,5 +324,65 @@ struct CommentPanel: View {
         guard !t.isEmpty, session.canPost else { return }
         session.post(t, color: color, position: position, size: size)
         text = ""
+    }
+}
+
+/// 録画番組の過去ログ。再生位置に合わせてコメントを出す。
+@Observable
+final class VideoCommentFeed: CommentSource {
+    private(set) var all: [LiveComment] = []
+    private(set) var status: LiveCommentSession.Status = .idle
+    @ObservationIgnored private var times: [Double] = []
+    @ObservationIgnored private var cursor = 0
+    @ObservationIgnored private var lastTime = 0.0
+    @ObservationIgnored private var pending: [LiveComment] = []
+
+    func load(videoID: Int, client: APIClient, settings: AppSettings) async {
+        status = .connecting
+        do {
+            let r = try await client.videoJikkyo(videoID)
+            guard r.isSuccess else { status = .failed(r.detail); return }
+            let muted = Set(settings.mutedUserIDs)
+            let pairs = r.comments.enumerated().compactMap { i, c -> (Double, LiveComment)? in
+                let lc = LiveComment(id: i, text: c.text, userID: c.author, date: .now,
+                                     style: CommentStyle(color: c.color, position: CommentStyle.Position(type: c.type),
+                                                         size: CommentStyle.Size(rawValue: c.size) ?? .medium))
+                return JikkyoProtocol.isMuted(lc, keywords: settings.mutedKeywords, userIDs: muted) ? nil : (c.time, lc)
+            }.sorted { $0.0 < $1.0 }
+            times = pairs.map(\.0)
+            all = pairs.map(\.1)
+            status = .connected
+        } catch {
+            status = .failed(error.localizedDescription)
+        }
+    }
+
+    /// 再生位置を進める。シークしたら出す位置を探し直す。
+    func advance(to time: Double) {
+        if time < lastTime || time - lastTime > 3 {
+            cursor = times.firstIndex { $0 >= time } ?? times.count
+        } else {
+            while cursor < times.count && times[cursor] <= time {
+                pending.append(all[cursor])
+                cursor += 1
+            }
+        }
+        lastTime = time
+    }
+
+    func drainIncoming() -> [LiveComment] {
+        defer { pending = [] }
+        return pending
+    }
+}
+
+extension CommentStyle.Position {
+    /// 過去ログ API の type (top / right / bottom)。
+    init(type: String) {
+        switch type {
+        case "top": self = .top
+        case "bottom": self = .bottom
+        default: self = .scroll
+        }
     }
 }

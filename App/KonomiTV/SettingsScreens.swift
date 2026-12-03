@@ -282,10 +282,6 @@ struct CaptureSettingsScreen: View {
                 Toggle("写真ライブラリ", isOn: $s.captureSavesToPhotos)
                 Toggle("サーバー", isOn: $s.captureUploadsToServer)
             }
-            Section("合成") {
-                Toggle("字幕を入れる", isOn: $s.captureWithCaptions)
-                Toggle("コメントを入れる", isOn: $s.captureWithComments)
-            }
         }
         .navigationTitle("キャプチャ")
     }

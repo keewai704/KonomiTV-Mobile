@@ -9,6 +9,9 @@ struct PlayerScreen: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var comments = LiveCommentSession()
     @State private var livePlayer = LivePlayer()
+    @State private var video = VideoSession()
+    @State private var captureMessage: String?
+    @State private var capturing = false
     @Environment(AppModel.self) private var model
     @Environment(AppSettings.self) private var settings
 
@@ -36,6 +39,20 @@ struct PlayerScreen: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("閉じる", systemImage: "chevron.down") { dismiss() }
                 }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("キャプチャ", systemImage: "camera") { Task { await capture() } }
+                        .disabled(capturing)
+                }
+            }
+            .overlay(alignment: .top) {
+                if let captureMessage {
+                    Text(captureMessage)
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        .glassEffect(.regular, in: .capsule)
+                        .padding(.top, 8)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -43,11 +60,38 @@ struct PlayerScreen: View {
         }
         .preferredColorScheme(.dark)
         .task {
-            if case .live(let c) = item { startLive(c) }
+            switch item {
+            case .live(let c): startLive(c)
+            case .video(let p):
+                if let c = model.client { await video.run(program: p, client: c, settings: settings) }
+            }
         }
         .onDisappear {
             livePlayer.stop()
             comments.stop()
+        }
+    }
+
+    private func capture() async {
+        capturing = true
+        defer { capturing = false }
+        let image: UIImage?
+        switch item {
+        case .live: image = await livePlayer.snapshot()
+        case .video: image = video.grabber.grab(at: video.player.currentTime())
+        }
+        guard let image else { show("キャプチャできませんでした。"); return }
+        switch await CaptureService.save(image, settings: settings, client: model.client) {
+        case .saved: show("キャプチャを保存しました")
+        case .failed(let m): show(m)
+        }
+    }
+
+    private func show(_ message: String) {
+        withAnimation { captureMessage = message }
+        Task {
+            try? await Task.sleep(for: .seconds(2.5))
+            withAnimation { captureMessage = nil }
         }
     }
 
@@ -62,7 +106,7 @@ struct PlayerScreen: View {
 
     @ViewBuilder private var player: some View {
         switch item {
-        case .video(let p): VideoPlayerView(program: p)
+        case .video: VideoPlayerView(session: video)
         case .live(let c): LivePlayerView(channel: c, player: livePlayer, comments: comments) { startLive(c) }
         }
     }
@@ -77,62 +121,77 @@ struct PlayerScreen: View {
 
 // MARK: - 録画番組
 
-struct VideoPlayerView: View {
-    let program: RecordedProgram
-    @Environment(AppModel.self) private var model
-    @Environment(AppSettings.self) private var settings
-    @State private var player = AVPlayer()
-    @State private var error: String?
+/// 録画番組の再生を受け持つ。画面の回転で映像のビューが作り直されても続くよう、プレーヤー画面が持つ。
+@Observable
+final class VideoSession {
+    let player = AVPlayer()
+    let grabber = VideoFrameGrabber()
+    let comments = VideoCommentFeed()
+    private(set) var error: String?
 
-    var body: some View {
-        SystemPlayer(player: player)
-            .overlay {
-                if let error {
-                    ContentUnavailableView("再生できません", systemImage: "exclamationmark.triangle", description: Text(error))
-                }
-            }
-            .task(id: program.id) { await play() }
-            .onDisappear { savePosition(); player.pause() }
-    }
-
-    private func play() async {
-        guard let c = model.client else { return }
+    func run(program: RecordedProgram, client: APIClient, settings: AppSettings) async {
         let quality = (NetworkMonitor.shared.isExpensive ? settings.videoQualityCellular : settings.videoQualityWiFi)
             .path(hevc: settings.preferHEVC)
         let session = UUID().uuidString
+        let offline = OfflineVideoStore.shared.playlistURL(for: program.id)
         let asset: AVURLAsset
-        if let local = OfflineVideoStore.shared.playlistURL(for: program.id) {
-            asset = AVURLAsset(url: local)
+        if let offline {
+            asset = AVURLAsset(url: offline)
         } else {
             var headers: [String: String] = [:]
-            if let t = c.token { headers["Authorization"] = "Bearer \(t)" }
-            asset = AVURLAsset(url: c.videoPlaylistURL(program.id, quality: quality, sessionID: session),
+            if let t = client.token { headers["Authorization"] = "Bearer \(t)" }
+            asset = AVURLAsset(url: client.videoPlaylistURL(program.id, quality: quality, sessionID: session),
                                options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
         }
         let item = AVPlayerItem(asset: asset)
+        grabber.attach(to: item)
         player.replaceCurrentItem(with: item)
         if settings.resumesPlayback, let pos = settings.position(for: program.id), pos < program.recordedVideo.duration - 30 {
             await player.seek(to: CMTime(seconds: pos, preferredTimescale: 600))
         }
         player.play()
+        Task { await comments.load(videoID: program.id, client: client, settings: settings) }
+        let feed = comments
+        let observer = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { t in
+            MainActor.assumeIsolated { feed.advance(to: t.seconds) }
+        }
+        defer {
+            player.removeTimeObserver(observer)
+            savePosition(program.id, settings: settings)
+            player.pause()
+        }
         NowPlaying.update(title: program.title, subtitle: program.channel?.name, duration: program.recordedVideo.duration)
 
-        // セッションを維持しつつ、再生位置を記録する
+        // サーバーのセッションを維持しつつ、再生位置を記録する
         var tick = 0
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(5))
             if item.status == .failed { error = item.error?.localizedDescription }
-            if OfflineVideoStore.shared.playlistURL(for: program.id) == nil {
-                try? await c.keepVideoStreamAlive(program.id, quality: quality, sessionID: session)
+            if offline == nil {
+                try? await client.keepVideoStreamAlive(program.id, quality: quality, sessionID: session)
             }
             tick += 1
-            if tick % 3 == 0 { savePosition() }
+            if tick % 3 == 0 { savePosition(program.id, settings: settings) }
         }
     }
 
-    private func savePosition() {
+    private func savePosition(_ id: Int, settings: AppSettings) {
         let t = player.currentTime().seconds
-        if t.isFinite, t > 5 { settings.recordPlayback(program.id, position: t) }
+        if t.isFinite, t > 5 { settings.recordPlayback(id, position: t) }
+    }
+}
+
+struct VideoPlayerView: View {
+    let session: VideoSession
+
+    var body: some View {
+        SystemPlayer(player: session.player)
+            .overlay { CommentOverlay(session: session.comments).padding(.vertical, 40) }
+            .overlay {
+                if let error = session.error {
+                    ContentUnavailableView("再生できません", systemImage: "exclamationmark.triangle", description: Text(error))
+                }
+            }
     }
 }
 

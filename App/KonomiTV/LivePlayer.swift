@@ -54,9 +54,18 @@ final class LivePlayer {
         selectedAudio = index
     }
 
-    func snapshot() -> UIImage? {
-        let renderer = UIGraphicsImageRenderer(bounds: view.bounds)
-        return renderer.image { _ in view.drawHierarchy(in: view.bounds, afterScreenUpdates: false) }
+    /// libVLC に静止画を書かせて読み込む (書き終わりを待つ)。
+    func snapshot() async -> UIImage? {
+        let path = FileManager.default.temporaryDirectory.appending(path: "snapshot-\(UUID().uuidString).png").path
+        player.saveVideoSnapshot(at: path, withWidth: 0, andHeight: 0)
+        for _ in 0..<30 {
+            try? await Task.sleep(for: .milliseconds(100))
+            if let img = UIImage(contentsOfFile: path) {
+                try? FileManager.default.removeItem(atPath: path)
+                return img
+            }
+        }
+        return nil
     }
 
     private func update(_ s: VLCMediaPlayerState) {
