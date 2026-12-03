@@ -1,7 +1,7 @@
 /**
  * テスト用の psisiarc エンコーダ。
  *
- * MockServer/data_broadcasting_mock.py の PSIArchiveEncoder と同じく、
+ * 以前のモックサーバーの PSIArchiveEncoder と同じく、
  * psisiarc (psiarchiver.cpp) の形式でチャンクを組み立てる。前回のチャンクの
  * 辞書にあるセクションは辞書 ID (4096 以上) で参照し、参照しなかった前回の
  * エントリは辞書ウィンドウに引き継ぐ。

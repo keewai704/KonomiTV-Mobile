@@ -1,9 +1,9 @@
 /**
- * モックサーバーが配信する PSI/SI アーカイブデータ (fixtures/psi-archived-data.bin)
+ * テスト用の PSI/SI アーカイブデータ (fixtures/psi-archived-data.bin)
  * を、このページと同じ手順 (psisiarc のパース → web-bml の decodeTS → EIT[p/f])
  * でデコードできることの確認。
  *
- * フィクスチャは MockServer/make_psi_fixture.py が生成したもので、3 周期
+ * フィクスチャは以前のモックサーバーの生成器で作ったもので、3 周期
  * (1 周期 = 2 チャンク) ぶんの psisiarc を含む。PAT / PMT (データ放送の
  * コンポーネント入り) / SDT / EIT[p/f] / TOT に加えて、データカルーセル
  * (DII と DDB) と、その中の起動文書 startup.bml も入っている。2 周期目

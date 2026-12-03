@@ -20,8 +20,8 @@ KonomiTV for iOS のデータ放送画面です。[web-bml](https://github.com/t
 | `src/storage.ts` | localStorage / sessionStorage の代替と受信機情報 (郵便番号・都道府県) のシード |
 | `src/index.html` | ページ本体 (透明・スクロールなし) |
 | `fonts/` | web-bml 用フォント (Kosugi / Kosugi Maru, Apache License 2.0) |
-| `test/` | node:test による単体テスト (psisiarc のパーサ・メッセージ・EIT[p/f]・データカルーセル・モックのデータ) |
-| `test/fixtures/psi-archived-data.bin` | モックサーバーと同じ生成器で作る psisiarc の書庫 (3 周期・辞書の再利用・カルーセル入り) |
+| `test/` | node:test による単体テスト (psisiarc のパーサ・メッセージ・EIT[p/f]・データカルーセル・フィクスチャ) |
+| `test/fixtures/psi-archived-data.bin` | 以前のモックサーバーの生成器で作った psisiarc の書庫 (3 周期・辞書の再利用・カルーセル入り) |
 
 ## ビルド
 
