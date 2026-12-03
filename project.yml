@@ -32,6 +32,10 @@ targets:
           - "Info.plist"
     dependencies:
       - package: KonomiCore
+      # scripts/fetch-vlckit.py が取得する。VLCKit 4 は LGPL-2.1 なので動的フレームワークとして埋め込む。
+      - framework: Vendor/VLCKit.xcframework
+        embed: true
+        codeSign: true
     info:
       path: App/KonomiTV/Info.plist
       properties:
@@ -40,7 +44,6 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UIApplicationSupportsMultipleScenes: true
-        UIRequiresFullScreen: false
         UIBackgroundModes: [audio]
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

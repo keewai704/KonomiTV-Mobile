@@ -144,17 +144,6 @@ enum NowPlaying {
 
 // MARK: - ライブ
 
-struct LivePlayerView: View {
-    let channel: LiveChannel
-
-    var body: some View {
-        ZStack {
-            Color.black
-            ChannelLogo(channel: channel.channel, height: 54)
-        }
-    }
-}
-
 struct LiveInfoView: View {
     let channel: LiveChannel
 
