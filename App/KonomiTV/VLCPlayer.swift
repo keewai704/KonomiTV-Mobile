@@ -249,7 +249,7 @@ struct PlayerSurface: View {
             withAnimation(.easeOut(duration: 0.2)) { showsControls.toggle() }
             scheduleHide()
         }
-        .onAppear(perform: scheduleHide)
+        .onAppear { scheduleHide() }
         .sheet(isPresented: $showsRemote) { if let bml { RemoteControlSheet(controller: bml) } }
     }
 
