@@ -99,15 +99,16 @@ private struct VLCSurface: UIViewRepresentable {
 /// ライブの映像と操作。
 struct LivePlayerView: View {
     let channel: LiveChannel
-    @Environment(AppModel.self) private var model
-    @Environment(AppSettings.self) private var settings
-    @State private var player = LivePlayer()
+    let player: LivePlayer
+    let comments: LiveCommentSession
+    var retry: () -> Void
     @State private var showsControls = true
     @State private var hideTask: Task<Void, Never>?
 
     var body: some View {
         ZStack {
             VLCSurface(view: player.view)
+            CommentOverlay(session: comments)
             switch player.state {
             case .loading:
                 VStack(spacing: 12) {
@@ -118,7 +119,7 @@ struct LivePlayerView: View {
                 ContentUnavailableView {
                     Label("再生できません", systemImage: "tv.slash")
                 } description: { Text(m) } actions: {
-                    Button("再試行") { start() }.buttonStyle(.glass)
+                    Button("再試行") { retry() }.buttonStyle(.glass)
                 }
             default:
                 EmptyView()
@@ -127,8 +128,7 @@ struct LivePlayerView: View {
         }
         .contentShape(.rect)
         .onTapGesture { withAnimation { showsControls.toggle() }; scheduleHide() }
-        .task(id: channel.id) { start() }
-        .onDisappear { player.stop() }
+        .onAppear(perform: scheduleHide)
     }
 
     private var controls: some View {
@@ -154,15 +154,6 @@ struct LivePlayerView: View {
             .foregroundStyle(.white)
             .padding(12)
         }
-    }
-
-    private func start() {
-        guard let c = model.client else { return }
-        let q = NetworkMonitor.shared.isExpensive ? settings.liveQualityCellular : settings.liveQualityWiFi
-        let quality = q == .original || !settings.preferHEVC ? q.rawValue : q.rawValue + "-hevc"
-        player.play(c.liveStreamURL(displayChannelID: channel.channel.displayChannelID, quality: quality))
-        NowPlaying.update(title: channel.programPresent?.title ?? channel.channel.name, subtitle: channel.channel.name, duration: nil)
-        scheduleHide()
     }
 
     private func scheduleHide() {

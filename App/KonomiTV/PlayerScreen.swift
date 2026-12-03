@@ -7,6 +7,10 @@ struct PlayerScreen: View {
     let item: PlaybackItem
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var comments = LiveCommentSession()
+    @State private var livePlayer = LivePlayer()
+    @Environment(AppModel.self) private var model
+    @Environment(AppSettings.self) private var settings
 
     var body: some View {
         NavigationStack {
@@ -17,13 +21,13 @@ struct PlayerScreen: View {
                 } else if landscape {
                     HStack(spacing: 0) {
                         player.frame(maxHeight: .infinity)
-                        ScrollView { panel.padding() }
+                        panel
                             .frame(width: min(400, geo.size.width * 0.36))
                     }
                 } else {
                     VStack(spacing: 0) {
                         player.aspectRatio(16 / 9, contentMode: .fit)
-                        ScrollView { panel.padding() }
+                        panel
                     }
                 }
             }
@@ -38,19 +42,35 @@ struct PlayerScreen: View {
             .withRoutes()
         }
         .preferredColorScheme(.dark)
+        .task {
+            if case .live(let c) = item { startLive(c) }
+        }
+        .onDisappear {
+            livePlayer.stop()
+            comments.stop()
+        }
+    }
+
+    private func startLive(_ channel: LiveChannel) {
+        guard let c = model.client else { return }
+        let q = NetworkMonitor.shared.isExpensive ? settings.liveQualityCellular : settings.liveQualityWiFi
+        let quality = q == .original || !settings.preferHEVC ? q.rawValue : q.rawValue + "-hevc"
+        livePlayer.play(c.liveStreamURL(displayChannelID: channel.channel.displayChannelID, quality: quality))
+        comments.start(channelID: channel.channel.id, client: c, settings: settings)
+        NowPlaying.update(title: channel.programPresent?.title ?? channel.channel.name, subtitle: channel.channel.name, duration: nil)
     }
 
     @ViewBuilder private var player: some View {
         switch item {
         case .video(let p): VideoPlayerView(program: p)
-        case .live(let c): LivePlayerView(channel: c)
+        case .live(let c): LivePlayerView(channel: c, player: livePlayer, comments: comments) { startLive(c) }
         }
     }
 
     @ViewBuilder private var panel: some View {
         switch item {
-        case .video(let p): VideoInfoView(program: p)
-        case .live(let c): LiveInfoView(channel: c)
+        case .video(let p): ScrollView { VideoInfoView(program: p).padding() }
+        case .live(let c): LiveInfoView(channel: c, comments: comments)
         }
     }
 }
@@ -146,6 +166,37 @@ enum NowPlaying {
 
 struct LiveInfoView: View {
     let channel: LiveChannel
+    let comments: LiveCommentSession
+    @Environment(AppModel.self) private var model
+    @State private var tab = 1
+    @State private var current: LiveChannel?
+
+    var body: some View {
+        let ch = current ?? channel
+        VStack(spacing: 0) {
+            Picker("表示", selection: $tab) {
+                Text("番組").tag(0)
+                Text("コメント").tag(1)
+            }
+            .pickerStyle(.segmented)
+            .padding([.horizontal, .top])
+            if tab == 0 {
+                ScrollView { ProgramInfo(channel: ch).padding() }
+            } else {
+                CommentPanel(session: comments)
+            }
+        }
+        .task(id: channel.id) {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                if let c = try? await model.client?.channel(channel.id) { current = c }
+            }
+        }
+    }
+}
+
+private struct ProgramInfo: View {
+    let channel: LiveChannel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -168,5 +219,6 @@ struct LiveInfoView: View {
                 Text("\(n.timeRange)  \(n.title)").font(.callout)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
