@@ -62,7 +62,11 @@ public struct APIClient: Sendable {
     public func url(_ path: String, query: [String: String?] = [:]) -> URL {
         var c = URLComponents(url: baseURL.appendingPathComponent("api" + path), resolvingAgainstBaseURL: false)!
         let items = query.compactMap { k, v in v.map { URLQueryItem(name: k, value: $0) } }.sorted { $0.name < $1.name }
-        if !items.isEmpty { c.queryItems = items }
+        if !items.isEmpty {
+            c.queryItems = items
+            // URLComponents は "+" を符号化しない。サーバーは "+" を空白と読むので、日時の "+09:00" が壊れる。
+            c.percentEncodedQuery = c.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        }
         return c.url!
     }
 

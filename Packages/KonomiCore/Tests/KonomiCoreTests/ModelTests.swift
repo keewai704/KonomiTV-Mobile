@@ -36,6 +36,8 @@ private func fixture(_ name: String) throws -> Data {
     let c = APIClient(baseURL: URL(string: "https://tv.example:7000")!)
     #expect(c.url("/videos", query: ["page": "2", "order": "desc", "x": nil]).absoluteString
             == "https://tv.example:7000/api/videos?order=desc&page=2")
+    #expect(c.url("/programs/timetable", query: ["start_time": "2026-12-04T05:00:00+09:00"]).absoluteString
+            == "https://tv.example:7000/api/programs/timetable?start_time=2026-12-04T05:00:00%2B09:00")
     #expect(c.liveStreamURL(displayChannelID: "gr011", quality: "1080p").path == "/api/streams/live/gr011/1080p/mpegts")
 }
 
