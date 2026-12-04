@@ -308,7 +308,7 @@ final class PlayerDrawableView: UIView, PlayerPictureInPictureDrawable {
     }
 }
 
-private struct UncheckedSendable<Value>: @unchecked Sendable {
+nonisolated private struct UncheckedSendable<Value>: @unchecked Sendable {
     let value: Value
     init(_ value: Value) { self.value = value }
 }
