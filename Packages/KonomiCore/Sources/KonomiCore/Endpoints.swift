@@ -200,7 +200,7 @@ public extension APIClient {
     func captures(favoritesOnly: Bool = false, cursor: String? = nil, limit: Int = 60, tagID: Int? = nil,
                   programID: Int? = nil, query: String? = nil) async throws -> Captures {
         try await get("/captures", query: [
-            "cursor": cursor, "limit": String(limit), "order": "desc",
+            "cursor": cursor, "limit": String(limit), "order": "CapturedAtDesc",
             "is_favorite": favoritesOnly ? "true" : nil,
             "tag_ids": tagID.map(String.init),
             "capture_program_id": programID.map(String.init),

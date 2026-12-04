@@ -202,6 +202,8 @@ struct VLCSurface: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         let host = UIView()
         host.backgroundColor = .black
+        // libVLC の映像ビューはタップを自前の認識器で取る。SwiftUI 側のタップ (操作の表示) に渡すため触れさせない。
+        host.isUserInteractionEnabled = false
         view.frame = host.bounds
         view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         host.addSubview(view)
