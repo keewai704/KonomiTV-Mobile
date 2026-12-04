@@ -13,7 +13,11 @@ final class AppModel {
     private(set) var user: User?
     var connectionError: String?
     /// 全画面で再生中の番組。
-    var playing: PlaybackItem?
+    var playing: PlaybackItem? {
+        didSet { if playing?.id != oldValue?.id { playerMinimized = false } }
+    }
+    /// ピクチャ・イン・ピクチャの間はプレーヤーを隠し、アプリのほかの画面を使えるようにする。
+    var playerMinimized = false
     let settings = AppSettings()
 
     private static let serverKey = "serverURL"

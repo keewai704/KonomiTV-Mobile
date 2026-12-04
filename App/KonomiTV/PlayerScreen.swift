@@ -4,7 +4,6 @@ import SwiftUI
 /// 全画面のプレーヤー。ライブも録画番組も libVLC で再生し、映像の下 (横長の画面では横) に情報を出す。
 struct PlayerScreen: View {
     let item: PlaybackItem
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(AppModel.self) private var model
     @Environment(AppSettings.self) private var settings
@@ -20,24 +19,24 @@ struct PlayerScreen: View {
         NavigationStack {
             GeometryReader { geo in
                 let landscape = geo.size.width > geo.size.height
-                if landscape && sizeClass == .compact {
-                    surface.ignoresSafeArea(edges: .horizontal)
-                } else if landscape {
-                    HStack(spacing: 0) {
-                        surface.frame(maxHeight: .infinity)
-                        panel.frame(width: min(400, geo.size.width * 0.36))
-                    }
-                } else {
-                    VStack(spacing: 0) {
-                        surface.aspectRatio(16 / 9, contentMode: .fit)
-                        panel
+                let fullscreen = landscape && sizeClass == .compact
+                // 向きが変わっても映像のビューを作り直さない (AnyLayout は子の同一性を保つ)。
+                // 作り直すと libVLC の描画先が付け替えられ、再生が止まる。
+                let layout = landscape ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+                layout {
+                    surface
+                        .frame(maxWidth: .infinity, maxHeight: landscape ? .infinity : nil)
+                        .frame(height: landscape ? nil : geo.size.width * 9 / 16)
+                        .ignoresSafeArea(edges: fullscreen ? .horizontal : [])
+                    if !fullscreen {
+                        panel.frame(width: landscape ? min(400, geo.size.width * 0.36) : nil)
                     }
                 }
             }
             .background(.black)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("閉じる", systemImage: "chevron.down") { dismiss() }
+                    Button("閉じる", systemImage: "chevron.down") { model.playing = nil }
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button("キャプチャ", systemImage: "camera") { Task { await capture() } }
@@ -58,8 +57,22 @@ struct PlayerScreen: View {
             .toolbarBackground(.hidden, for: .navigationBar)
             .withRoutes()
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(model.playerMinimized ? nil : .dark)
         .task { await run() }
+        // PiP が始まったらプレーヤーを隠す。「アプリに戻る」を使わずに PiP を閉じたら再生も終える。
+        .onChange(of: player.isPictureInPictureActive) { _, active in
+            if active { model.playerMinimized = true } else if model.playerMinimized { model.playing = nil }
+        }
+        .onAppear {
+            player.onRestoreFromPictureInPicture = { done in
+                model.playerMinimized = false
+                // プレーヤーが出てから PiP の窓を戻す
+                Task {
+                    try? await Task.sleep(for: .milliseconds(350))
+                    done()
+                }
+            }
+        }
         .onDisappear {
             player.stop()
             liveComments.stop()

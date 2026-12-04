@@ -26,6 +26,8 @@ final class VLCPlayer {
 
     /// 再生位置が進むたびに呼ぶ (コメントの過去ログ用)。
     @ObservationIgnored var onTime: ((Double) -> Void)?
+    /// PiP の「アプリに戻る」で呼ぶ。プレーヤーを出してから引数の関数を呼ぶ。
+    @ObservationIgnored var onRestoreFromPictureInPicture: ((@escaping @Sendable () -> Void) -> Void)?
 
     @ObservationIgnored let view = PlayerDrawableView()
     @ObservationIgnored private let player: VLCMediaPlayer
@@ -54,6 +56,11 @@ final class VLCPlayer {
         pip.onPause = { [weak self] in Task { @MainActor in self?.pause() } }
         pip.onSeek = { [weak self] ms in Task { @MainActor in self?.jump(by: Double(ms) / 1000) } }
         pip.onStateChange = { [weak self] on in Task { @MainActor in self?.isPictureInPictureActive = on } }
+        pip.onRestore = { [weak self] done in
+            Task { @MainActor in
+                if let restore = self?.onRestoreFromPictureInPicture { restore { done(true) } } else { done(true) }
+            }
+        }
     }
 
     struct CaptionStyle {

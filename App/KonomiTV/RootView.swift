@@ -114,9 +114,20 @@ struct MainTabs: View {
         }
         .tabViewStyle(.sidebarAdaptable)
         .tabViewCustomization($customization)
-        .fullScreenCover(item: $model.playing) { item in
-            PlayerScreen(item: item).id(item.id)
+        .accessibilityHidden(model.playing != nil && !model.playerMinimized)
+        // 全画面の表示ではなく重ねて置く。PiP の間も閉じずに隠しておき、アプリに戻すときにそのまま出す。
+        .overlay {
+            if let item = model.playing {
+                PlayerScreen(item: item)
+                    .id(item.id)
+                    .opacity(model.playerMinimized ? 0 : 1)
+                    .allowsHitTesting(!model.playerMinimized)
+                    .accessibilityHidden(model.playerMinimized)
+                    .transition(.move(edge: .bottom))
+            }
         }
+        .animation(.smooth(duration: 0.3), value: model.playing?.id)
+        .animation(.smooth(duration: 0.3), value: model.playerMinimized)
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await model.refresh() } }
         }

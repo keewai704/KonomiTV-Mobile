@@ -1,4 +1,5 @@
 import Foundation
+import ObjectiveC
 import UIKit
 import VLCKit
 
@@ -56,6 +57,14 @@ nonisolated final class PlayerPictureInPictureMediaController: NSObject, @unchec
     var onSeek: (@Sendable (Int64) -> Void)?
     /// Called with `true` when PiP starts and `false` when it stops.
     var onStateChange: (@Sendable (Bool) -> Void)?
+    /// Called when the user taps the PiP window's "return to app" button.
+    /// Show the player, then call the completion with `true`; PiP stops
+    /// right after it.
+    var onRestore: (@Sendable (@escaping @Sendable (Bool) -> Void) -> Void)?
+
+    /// The controller whose player is in the PiP window. Only one player plays
+    /// at a time, so the restore hook below looks it up here.
+    nonisolated(unsafe) private static weak var current: PlayerPictureInPictureMediaController?
 
     // MARK: - State (main actor)
 
@@ -106,11 +115,42 @@ nonisolated final class PlayerPictureInPictureMediaController: NSObject, @unchec
         lock.lock()
         windowController = window
         lock.unlock()
+        Self.current = self
+        Self.installRestoreHook(on: controller)
         // AVKit read the playback state when libVLC created the controller,
         // often while buffering. It does not ask again by itself, and
         // automatic PiP only starts for media it believes is playing.
         Task { @MainActor [weak self] in
             self?.invalidatePlaybackState()
+        }
+    }
+
+    /// libVLC's PiP controller is the `AVPictureInPictureController` delegate
+    /// but does not implement the restore callback, so AVKit just closes the
+    /// window when the user asks to return to the app. This adds the callback
+    /// to libVLC's class (once; `class_addMethod` leaves an existing
+    /// implementation alone) and sets the delegate again, because AVKit reads
+    /// which callbacks the delegate answers when the delegate is set.
+    private static func installRestoreHook(on controller: AnyObject) {
+        let cls: AnyClass = type(of: controller)
+        let selector = NSSelectorFromString(
+            "pictureInPictureController:restoreUserInterfaceForPictureInPictureStopWithCompletionHandler:")
+        let block: @convention(block) (AnyObject, AnyObject, @escaping @convention(block) (Bool) -> Void) -> Void = {
+            _, _, completion in
+            let done = UncheckedSendable(completion)
+            guard let restore = PlayerPictureInPictureMediaController.current?.onRestore else {
+                completion(true)
+                return
+            }
+            restore { done.value($0) }
+        }
+        if class_addMethod(cls, selector, imp_implementationWithBlock(block), "v@:@@?"),
+           let ivar = class_getInstanceVariable(cls, "_avPipController"),
+           let pip = object_getIvar(controller, ivar) as? NSObject {
+            // KVC so this stays off the main actor (attach runs on the main thread anyway).
+            let delegate = pip.value(forKey: "delegate")
+            pip.setValue(nil, forKey: "delegate")
+            pip.setValue(delegate, forKey: "delegate")
         }
     }
 
@@ -266,4 +306,9 @@ final class PlayerDrawableView: UIView, PlayerPictureInPictureDrawable {
     nonisolated func canStartPictureInPictureAutomaticallyFromInline() -> Bool {
         pipMedia.allowsAutomaticPictureInPicture
     }
+}
+
+private struct UncheckedSendable<Value>: @unchecked Sendable {
+    let value: Value
+    init(_ value: Value) { self.value = value }
 }
