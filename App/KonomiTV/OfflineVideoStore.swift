@@ -13,6 +13,13 @@ nonisolated struct OfflineItem: Codable, Identifiable, Hashable, Sendable {
     var bytes: Int
     var error: String?
     var id: Int { program.id }
+
+    /// 画質の API のパスを表示用に直す (`1080p-hevc-24fps` → 1080p HEVC 24fps)。
+    var qualityLabel: String {
+        let base = VideoQuality.encoded.first { quality == $0.rawValue || quality.hasPrefix($0.rawValue + "-") }
+        return [base?.label ?? quality, quality.contains("-hevc") ? "HEVC" : nil, quality.hasSuffix("-24fps") ? "24fps" : nil]
+            .compactMap { $0 }.joined(separator: " ")
+    }
 }
 
 @Observable
@@ -54,10 +61,10 @@ final class OfflineVideoStore {
 
     var totalBytes: Int { items.reduce(0) { $0 + $1.bytes } }
 
-    func download(_ program: RecordedProgram, client: APIClient?, quality: VideoQuality) {
+    func download(_ program: RecordedProgram, client: APIClient?, quality: String) {
         guard let client, !items.contains(where: { $0.id == program.id && $0.state != .failed }) else { return }
         items.removeAll { $0.id == program.id }
-        items.insert(OfflineItem(program: program, quality: quality.rawValue, state: .waiting, progress: 0, bytes: 0), at: 0)
+        items.insert(OfflineItem(program: program, quality: quality, state: .waiting, progress: 0, bytes: 0), at: 0)
         save()
         start(program.id, client: client)
     }

@@ -34,7 +34,11 @@ struct AccountSheet: View {
                     NavigationLink { ServerInfoScreen() } label: {
                         LabeledContent("サーバー", value: model.serverURL?.host() ?? "")
                     }
+                    if let v = model.serverUpdate, let u = URL(string: "https://github.com/tsukumijima/KonomiTV/releases") {
+                        Link(destination: u) { Label("KonomiTV サーバー \(v) を利用できます", systemImage: "arrow.down.circle.fill") }
+                    }
                 }
+                if model.isLoggedIn { SyncSection() }
                 Section {
                     row("全般", "gearshape.fill", .gray) { GeneralSettingsScreen() }
                     row("画質", "sparkles.tv.fill", .orange) { QualitySettingsScreen() }
@@ -61,10 +65,12 @@ struct AccountSheet: View {
             .navigationTitle("アカウント")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("完了", systemImage: "checkmark") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button(role: .confirm) { dismiss() } }
             }
             .sheet(isPresented: $logsIn) { LoginScreen() }
         }
+        // このシートの後ろに出る知らせは見えないので、ここにも出す
+        .overlay(alignment: .bottom) { ToastView() }
     }
 
     private func row<D: View>(_ title: String, _ icon: String, _ color: Color, @ViewBuilder _ dest: @escaping () -> D) -> some View {
@@ -134,7 +140,7 @@ struct AccountInfoScreen: View {
             guard let item else { return }
             Task {
                 guard let data = try? await item.loadTransferable(type: Data.self), let img = UIImage(data: data),
-                      let jpeg = img.preparingThumbnail(of: CGSize(width: 400, height: 400))?.jpegData(compressionQuality: 0.85)
+                      let jpeg = img.squareIcon(400)
                 else { return }
                 do {
                     try await model.client?.uploadIcon(jpeg)
@@ -146,9 +152,11 @@ struct AccountInfoScreen: View {
         .confirmationDialog("アカウントを削除しますか？", isPresented: $confirmsDelete, titleVisibility: .visible) {
             Button("削除", role: .destructive) {
                 Task {
-                    try? await model.client?.deleteMe()
-                    model.logout()
-                    dismiss()
+                    do {
+                        try await model.client?.deleteMe()
+                        model.logout()
+                        dismiss()
+                    } catch { message = error.localizedDescription }
                 }
             }
         } message: { Text("設定やマイリストもサーバーから削除されます。") }
@@ -193,64 +201,288 @@ struct ServerInfoScreen: View {
     }
 }
 
+// MARK: - 同期
+
+/// 設定のデバイス間同期。始めるときに、サーバーと端末のどちらの内容にそろえるかを選ぶ。
+struct SyncSection: View {
+    @Environment(AppSettings.self) private var settings
+    @Environment(AppModel.self) private var model
+    @State private var asks = false
+    @State private var busy = false
+
+    var body: some View {
+        Section {
+            Toggle("設定をデバイス間で同期", isOn: Binding(get: { settings.local.syncs }, set: { on in
+                if on { Task { await begin() } } else { settings.local.syncs = false }
+            }))
+            .disabled(busy)
+            .confirmationDialog("サーバーの設定と、この端末の設定が違います。どちらにそろえますか？", isPresented: $asks, titleVisibility: .visible) {
+                Button("サーバーの設定を使う") { Task { await start(.server) } }
+                Button("この端末の設定で上書きする", role: .destructive) { Task { await start(.device) } }
+            } message: { Text("選ばなかったほうの設定・マイリスト・視聴履歴は失われます。") }
+        } footer: {
+            Text("ピン留め・マイリスト・視聴履歴や表示の設定を、WebUI やほかの端末と共有します。画質やデータ放送の設定は、この端末だけに保存します。")
+        }
+    }
+
+    private func begin() async {
+        busy = true
+        let differs = await settings.differsFromServer()
+        busy = false
+        if differs { asks = true } else { await start(.server) }
+    }
+
+    private func start(_ source: AppSettings.SyncSource) async {
+        busy = true
+        defer { busy = false }
+        do { try await settings.startSync(from: source) } catch { model.show(error.localizedDescription) }
+    }
+}
+
 // MARK: - 端末の設定
 
 struct GeneralSettingsScreen: View {
     @Environment(AppSettings.self) private var settings
+    @Environment(AppModel.self) private var model
+    @State private var exported: URL?
+    @State private var imports = false
+    @State private var imported: Data?
+    @State private var confirmsReset = false
 
     var body: some View {
         @Bindable var s = settings
         Form {
             Section {
-                Toggle("設定をサーバーと同期", isOn: $s.syncsSettings)
-            } footer: {
-                Text("ピン留めしたチャンネル、マイリスト、視聴履歴、コメントのミュート設定を、ログイン中のアカウントで同期します。")
+                NavigationLink("ピン留めしたチャンネルの並べ替え") { PinnedChannelsScreen() }
+                Toggle("実況の勢いが強い順に並べる", isOn: $s.synced.sortsChannelsByJikkyoForce)
+                NavigationLink("番組表の表示") { TimetableSettingsScreen() }
+            } header: { Text("チャンネルと番組表") } footer: {
+                if settings.synced.sortsChannelsByJikkyoForce { Text("この設定がオンの間は、ピン留めの並び順は使いません。") }
+            }
+            Section("時刻") {
+                Toggle(isOn: $s.synced.uses28HourClock) {
+                    Text("28 時間表記")
+                    Text("午前 0〜3 時台を、前の日の 24〜27 時台として表示します。")
+                }
+                Toggle(isOn: $s.synced.showsOriginalBroadcastTime) {
+                    Text("録画番組の再生中に放送時刻を表示")
+                    Text("現在時刻の代わりに、再生位置に合わせた放送当時の時刻を表示します。")
+                }
             }
             Section("再生") {
-                Toggle("続きから再生", isOn: $s.resumesPlayback)
-                Toggle("次の回を自動で再生", isOn: $s.autoplayNext)
+                Toggle("続きから再生", isOn: $s.local.resumesPlayback)
+                Toggle("シリーズの次の回を自動で再生", isOn: $s.local.autoplayNext)
+                LabeledContent("視聴履歴の件数") {
+                    TextField("50", value: Binding(get: { settings.synced.historyMaxCount }, set: { n in
+                        settings.synced.historyMaxCount = max(1, n)
+                        settings.synced.history = AppSettings.trimmed(settings.synced.history, to: max(1, n))
+                    }), format: .number)
+                    .keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                }
             }
-            Section("番組表") {
-                Toggle("ジャンルで色分け", isOn: $s.showsTimetableGenreColors)
+            Section("視聴画面") {
+                OptionPicker("パネル", $s.synced.panelDisplayState)
+                OptionPicker("テレビで最初に開くタブ", $s.synced.tvPanelTab)
+                OptionPicker("ビデオで最初に開くタブ", $s.synced.videoPanelTab)
+                Toggle("読み込み中に背景を表示", isOn: $s.synced.showsPlayerBackgroundImage)
+                Toggle(isOn: $s.synced.usesPureBlackPlayerBackground) {
+                    Text("映像の周りを完全な黒にする")
+                    Text("有機 EL の画面で、黒い帯が灰色に光って見えるときに使います。")
+                }
             }
+            Section("リモコンとキーボード") {
+                Toggle(isOn: $s.synced.reversesChannelUpDown) {
+                    Text("チャンネルの上下をテレビのリモコンに合わせる")
+                    Text("上でチャンネル番号を上げ、下で下げます。")
+                }
+                Toggle(isOn: $s.synced.channelSelectionRequiresAlt) {
+                    Text("Option + 数字キーで選局")
+                    Text("文字の入力中に、誤って選局するのを防ぎます。")
+                }
+            }
+            Section {
+                if let exported { ShareLink("設定を書き出す", item: exported) }
+                Button("設定を読み込む…", systemImage: "square.and.arrow.down") { imports = true }
+                Button("設定を初期状態に戻す…", systemImage: "arrow.counterclockwise", role: .destructive) { confirmsReset = true }
+            } footer: { Text("WebUI で書き出した設定ファイル (KonomiTV-Settings.json) も読み込めます。") }
         }
         .navigationTitle("全般")
+        .task(id: settings.synced) { exported = writeExport() }
+        .fileImporter(isPresented: $imports, allowedContentTypes: [.json]) { r in
+            guard let u = try? r.get() else { return }
+            let scoped = u.startAccessingSecurityScopedResource()
+            defer { if scoped { u.stopAccessingSecurityScopedResource() } }
+            imported = try? Data(contentsOf: u)
+            if imported == nil { model.show("ファイルを読み込めませんでした。") }
+        }
+        .confirmationDialog("設定を読み込みますか？", isPresented: Binding(get: { imported != nil }, set: { if !$0 { imported = nil } }),
+                            titleVisibility: .visible, presenting: imported) { data in
+            Button("マイリストと視聴履歴も読み込む", role: .destructive) { load(data, keepsLibrary: false) }
+            Button("設定だけを読み込む", role: .destructive) { load(data, keepsLibrary: true) }
+        } message: { _ in Text("いまの設定は上書きされます。同期がオンのときは、ほかの端末にも反映されます。") }
+        .confirmationDialog("設定を初期状態に戻しますか？", isPresented: $confirmsReset, titleVisibility: .visible) {
+            Button("初期状態に戻す", role: .destructive) { settings.reset(); model.show("設定を初期状態に戻しました。") }
+        } message: { Text("マイリストと視聴履歴も消えます。同期がオンのときは、ほかの端末にも反映されます。元に戻せません。") }
+    }
+
+    private func writeExport() -> URL? {
+        let u = URL.temporaryDirectory.appending(path: "KonomiTV-Settings.json")
+        guard let d = try? settings.export(), (try? d.write(to: u, options: .atomic)) != nil else { return nil }
+        return u
+    }
+
+    private func load(_ data: Data, keepsLibrary: Bool) {
+        let (mylist, history) = (settings.synced.mylist, settings.synced.history)
+        do {
+            try settings.importSettings(data)
+            if keepsLibrary { settings.synced.mylist = mylist; settings.synced.history = history }
+            model.show("設定を読み込みました。")
+        } catch { model.show("設定のファイルとして読み込めませんでした。") }
+    }
+}
+
+/// 名前の付いた選択肢 (Picker に並べるもの)。
+protocol SettingOption: CaseIterable, Identifiable, Hashable { var label: String { get } }
+extension PanelDisplayState: SettingOption {}
+extension TVPanelTab: SettingOption {}
+extension VideoPanelTab: SettingOption {}
+extension CaptureSaveMode: SettingOption {}
+extension CaptureCaptionMode: SettingOption {}
+extension ReplyThreadMode: SettingOption {}
+extension TwitterTab: SettingOption {}
+extension HashtagPosition: SettingOption {}
+extension WatermarkPosition: SettingOption {}
+
+struct OptionPicker<T: SettingOption>: View {
+    let title: String
+    @Binding var selection: T
+
+    init(_ title: String, _ selection: Binding<T>) {
+        self.title = title
+        _selection = selection
+    }
+
+    var body: some View {
+        Picker(title, selection: $selection) { ForEach(Array(T.allCases)) { Text($0.label).tag($0) } }
+    }
+}
+
+struct PinnedChannelsScreen: View {
+    @Environment(AppModel.self) private var model
+    @Environment(AppSettings.self) private var settings
+    @State private var channels: [String: Channel] = [:]
+
+    var body: some View {
+        List {
+            ForEach(settings.synced.pinnedChannelIDs, id: \.self) { id in
+                HStack(spacing: 12) {
+                    if let c = channels[id] {
+                        ChannelLogo(channel: c, height: 28)
+                        Text(c.name)
+                    } else { Text(id).foregroundStyle(.secondary) }
+                }
+            }
+            .onMove { settings.synced.pinnedChannelIDs.move(fromOffsets: $0, toOffset: $1) }
+            .onDelete { settings.synced.pinnedChannelIDs.remove(atOffsets: $0) }
+        }
+        .environment(\.editMode, .constant(.active))
+        .overlay {
+            if settings.synced.pinnedChannelIDs.isEmpty {
+                ContentUnavailableView("ピン留めしたチャンネルはありません", systemImage: "pin",
+                                       description: Text("「テレビ」でチャンネルを長押しすると、ピン留めできます。"))
+            }
+        }
+        .navigationTitle("ピン留めの並べ替え")
+        .task {
+            channels = Dictionary(((try? await model.client?.channels().all) ?? []).map { ($0.id, $0.channel) }, uniquingKeysWith: { a, _ in a })
+        }
     }
 }
 
 struct QualitySettingsScreen: View {
     @Environment(AppSettings.self) private var settings
+    @State private var cellular = false
 
     var body: some View {
         @Bindable var s = settings
+        let p = cellular ? $s.local.cellular : $s.local.wifi
         Form {
-            Section("テレビ") {
-                Picker("Wi-Fi", selection: $s.liveQualityWiFi) { ForEach(LiveQuality.allCases) { Text($0.label).tag($0) } }
-                Picker("モバイル回線", selection: $s.liveQualityCellular) { ForEach(LiveQuality.allCases) { Text($0.label).tag($0) } }
+            Picker("回線", selection: $cellular) {
+                Text("Wi-Fi").tag(false)
+                Text("モバイル回線").tag(true)
             }
-            Section("ビデオ") {
-                Picker("Wi-Fi", selection: $s.videoQualityWiFi) { ForEach(VideoQuality.allCases) { Text($0.label).tag($0) } }
-                Picker("モバイル回線", selection: $s.videoQualityCellular) { ForEach(VideoQuality.allCases) { Text($0.label).tag($0) } }
-            }
+            .pickerStyle(.segmented)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets())
             Section {
-                Toggle("HEVC で受信", isOn: $s.preferHEVC)
-            } footer: {
-                Text("同じ画質でも通信量が少なくなります。サーバーのエンコーダーが HEVC に対応している必要があります。")
-            }
+                quality(p.live)
+                hevc(p.liveHEVC).disabled(p.wrappedValue.live == .original)
+                Toggle(isOn: p.lowLatency) {
+                    Text("低遅延")
+                    Text("放送からの遅れを短くします。回線が不安定なときは、映像が途切れやすくなります。")
+                }
+                film(p.liveFilm).disabled(p.wrappedValue.live == .original || p.wrappedValue.live == .q1080p60)
+            } header: { Text("テレビ") } footer: { original(p.wrappedValue.live) }
+            Section {
+                quality(p.video)
+                hevc(p.videoHEVC).disabled(p.wrappedValue.video == .original)
+                film(p.videoFilm).disabled(p.wrappedValue.video == .original || p.wrappedValue.video == .q1080p60)
+            } header: { Text("ビデオ") } footer: { original(p.wrappedValue.video) }
         }
         .navigationTitle("画質")
+        .onAppear { cellular = NetworkMonitor.shared.isExpensive }
+    }
+
+    private func quality(_ v: Binding<VideoQuality>) -> some View {
+        Picker("画質", selection: v) { ForEach(VideoQuality.allCases) { Text($0.label).tag($0) } }
+    }
+
+    private func hevc(_ v: Binding<Bool>) -> some View {
+        Toggle(isOn: v) {
+            Text("通信節約 (HEVC)")
+            Text("画質をほぼ保ったまま、通信量を半分以下にします。")
+        }
+    }
+
+    private func film(_ v: Binding<Bool>) -> some View {
+        Toggle(isOn: v) {
+            Text("24fps")
+            Text("映画やアニメを、制作時の動きに近づけます。1080p (60fps) とは併用できません。")
+        }
+    }
+
+    @ViewBuilder private func original(_ q: VideoQuality) -> some View {
+        if q == .original { Text("放送波をそのまま受信します。待ち時間が短くなりますが、1 時間に約 8 GB 通信します。") }
     }
 }
 
 struct CaptionSettingsScreen: View {
     @Environment(AppSettings.self) private var settings
 
+    /// WebUI と同じ名前で保存する。端末に入っていないフォントは、近い書体で代わりに表示する。
+    static let fonts: [(name: String, value: String)] = [
+        ("Windows TV ゴシック", "Windows TV Gothic"), ("Windows TV 丸ゴシック", "Windows TV MaruGothic"),
+        ("Windows TV 太丸ゴシック", "Windows TV FutoMaruGothic"), ("ヒラギノTV丸ゴ", "Hiragino TV Sans Rd S"),
+        ("新丸ゴ ARIB", "TT-ShinMGo-regular"), ("Rounded M+ 1m for ARIB", "Rounded M+ 1m for ARIB"),
+        ("BIZ UDゴシック", "BIZ UDGothic"), ("Noto Sans JP", "Noto Sans JP"), ("游ゴシック", "Yu Gothic"),
+        ("デフォルトのフォント", "sans-serif"),
+    ]
+
     var body: some View {
         @Bindable var s = settings
         Form {
-            Toggle("字幕を表示", isOn: $s.showsCaptions)
-            Toggle("丸ゴシックで表示", isOn: $s.captionFontRounded)
-            Toggle("字幕に背景を付ける", isOn: $s.captionBackground)
+            Section {
+                Toggle("字幕を表示", isOn: $s.local.showsCaptions)
+                Picker("フォント", selection: $s.synced.captionFont) {
+                    ForEach(Self.fonts, id: \.value) { Text($0.name).tag($0.value) }
+                }
+                Toggle("文字を常に縁取りする", isOn: $s.synced.alwaysBordersCaption)
+                Toggle("文字の背景を表示", isOn: $s.local.showsCaptionBackground)
+            } footer: { Text("端末に入っていないフォントを選ぶと、近い書体で表示します。") }
+            Section {
+                Toggle("テレビで表示", isOn: $s.synced.tvShowsSuperimpose)
+                Toggle("ビデオで表示", isOn: $s.synced.videoShowsSuperimpose)
+            } header: { Text("文字スーパー") } footer: { Text("緊急地震速報やニュース速報などのテロップです。") }
         }
         .navigationTitle("字幕")
     }
@@ -258,17 +490,38 @@ struct CaptionSettingsScreen: View {
 
 struct DataBroadcastingSettingsScreen: View {
     @Environment(AppSettings.self) private var settings
+    @Environment(AppModel.self) private var model
+    @State private var confirmsReset = false
 
     var body: some View {
         @Bindable var s = settings
         Form {
             Section {
-                Toggle("データ放送を使う", isOn: $s.dataBroadcastingEnabled)
+                Toggle("データ放送を使う", isOn: $s.local.dataBroadcasting)
+            } footer: { Text("テレビの視聴中に、リモコンの d ボタンで表示できます。") }
+            Section {
+                Toggle("インターネットへの接続を許可", isOn: $s.local.dataBroadcastingInternet)
             } footer: {
-                Text("テレビの視聴中に、リモコンの d ボタンでデータ放送を表示できます。")
+                Text("視聴者投票などの双方向番組に参加できます。オンの間は、視聴データがテレビ局に送られることがあります。使うときだけオンにすることをおすすめします。")
             }
+            Section {
+                LabeledContent("郵便番号") {
+                    TextField("1000001", text: Binding(get: { settings.local.zipCode }, set: { settings.local.zipCode = String($0.filter(\.isNumber).prefix(7)) }))
+                        .keyboardType(.numberPad).textContentType(.postalCode).multilineTextAlignment(.trailing)
+                }
+                Picker("都道府県", selection: $s.local.prefecture) {
+                    ForEach(DataBroadcastingArea.all, id: \.value) { Text($0.name).tag($0.value) }
+                }
+                .pickerStyle(.navigationLink)
+            } header: { Text("お住まいの地域") } footer: { Text("地域のニュースや天気予報の表示に使います。") }
+            Section {
+                Button("保存データをリセット…", role: .destructive) { confirmsReset = true }
+            } footer: { Text("ミニゲームの得点やスタンプの数、データ放送の中の設定などを消します。") }
         }
         .navigationTitle("データ放送")
+        .confirmationDialog("データ放送の保存データをリセットしますか？", isPresented: $confirmsReset, titleVisibility: .visible) {
+            Button("リセット", role: .destructive) { DataBroadcasting.clearStorage(); model.show("保存データをリセットしました。") }
+        } message: { Text("元に戻せません。") }
     }
 }
 
@@ -278,418 +531,25 @@ struct CaptureSettingsScreen: View {
     var body: some View {
         @Bindable var s = settings
         Form {
-            Section("保存先") {
-                Toggle("写真ライブラリ", isOn: $s.captureSavesToPhotos)
-                Toggle("サーバー", isOn: $s.captureUploadsToServer)
-            }
+            Section {
+                OptionPicker("保存先", $s.synced.captureSaveMode)
+                OptionPicker("字幕の表示中", $s.synced.captureCaptionMode)
+                Toggle("クリップボードにもコピー", isOn: $s.local.copiesCaptures)
+            } footer: { Text("サーバーに保存したキャプチャは、ライブラリの「キャプチャ」に番組ごとにまとまります。") }
+            Section {
+                TextField("Capture_%date%-%time%", text: $s.synced.captureFilenamePattern)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                LabeledContent("例", value: CaptureFilename.sample.string(pattern: settings.synced.captureFilenamePattern) + ".jpg")
+                Menu("マクロを追加") {
+                    ForEach(CaptureFilename.macros, id: \.name) { m in
+                        Button { settings.synced.captureFilenamePattern += m.name } label: { Text(m.label); Text(m.name) }
+                    }
+                }
+                Button("元に戻す") { settings.synced.captureFilenamePattern = ClientSettings().captureFilenamePattern }
+                    .disabled(settings.synced.captureFilenamePattern == ClientSettings().captureFilenamePattern)
+            } header: { Text("ファイル名") } footer: { Text("字幕を合成したキャプチャには、末尾に _caption が付きます。") }
         }
         .navigationTitle("キャプチャ")
-    }
-}
-
-// MARK: - 連携
-
-struct JikkyoSettingsScreen: View {
-    @Environment(AppModel.self) private var model
-    @Environment(AppSettings.self) private var settings
-    @Environment(\.webAuthenticationSession) private var webAuth
-    @State private var newKeyword = ""
-    @State private var error: String?
-
-    var body: some View {
-        @Bindable var s = settings
-        Form {
-            Section {
-                if let name = model.user?.niconicoUserName {
-                    LabeledContent("ニコニコアカウント", value: name)
-                    Button("連携を解除", role: .destructive) {
-                        Task { try? await model.client?.niconicoLogout(); await model.reloadUser() }
-                    }
-                } else {
-                    Button("ニコニコアカウントと連携") { Task { await linkNiconico() } }
-                        .disabled(model.user == nil)
-                }
-            } footer: {
-                Text(model.user == nil ? "連携するにはログインが必要です。" : "連携すると、視聴中にコメントを投稿できます。")
-            }
-            Section("コメントの表示") {
-                Toggle("コメントを流す", isOn: $s.showsComments)
-                LabeledContent("速さ") { Slider(value: $s.commentSpeed, in: 0.5...2) }
-                LabeledContent("大きさ") { Slider(value: $s.commentSize, in: 0.5...1.5) }
-                LabeledContent("不透明度") { Slider(value: $s.commentOpacity, in: 0.2...1) }
-            }
-            Section("ミュートするキーワード") {
-                ForEach(settings.mutedKeywords, id: \.self) { Text($0) }
-                    .onDelete { settings.mutedKeywords.remove(atOffsets: $0) }
-                HStack {
-                    TextField("キーワードを追加", text: $newKeyword).onSubmit(addKeyword)
-                    Button("追加", action: addKeyword).disabled(newKeyword.isEmpty)
-                }
-            }
-            if !settings.mutedUserIDs.isEmpty {
-                Section("ミュートしたユーザー") {
-                    ForEach(settings.mutedUserIDs, id: \.self) { Text($0).monospaced() }
-                        .onDelete { settings.mutedUserIDs.remove(atOffsets: $0) }
-                }
-            }
-            if let error { Section { Text(error).foregroundStyle(.red) } }
-        }
-        .navigationTitle("ニコニコ実況")
-    }
-
-    private func addKeyword() {
-        let k = newKeyword.trimmingCharacters(in: .whitespaces)
-        guard !k.isEmpty, !settings.mutedKeywords.contains(k) else { return }
-        settings.mutedKeywords.append(k)
-        newKeyword = ""
-    }
-
-    private func linkNiconico() async {
-        guard let c = model.client else { return }
-        do {
-            let url = try await c.niconicoAuthURL(origin: "konomitv://app")
-            _ = try await webAuth.authenticate(using: url, callback: .customScheme("konomitv"),
-                                               preferredBrowserSession: .shared, additionalHeaderFields: [:])
-            await model.reloadUser()
-        } catch let e as ASWebAuthenticationSessionError where e.code == .canceledLogin {
-        } catch {
-            self.error = error.localizedDescription
-        }
-    }
-}
-
-struct SocialSettingsScreen: View {
-    @Environment(AppModel.self) private var model
-    @State private var cookies = ""
-    @State private var handle = ""
-    @State private var appPassword = ""
-    @State private var error: String?
-    @State private var busy = false
-
-    var body: some View {
-        Form {
-            if model.user == nil {
-                Section { Text("連携するにはログインが必要です。").foregroundStyle(.secondary) }
-            }
-            Section("Twitter") {
-                ForEach(model.user?.twitterAccounts ?? []) { a in
-                    LabeledContent(a.name, value: "@\(a.screenName)")
-                        .swipeActions {
-                            Button("解除", role: .destructive) { run { try await $0.twitterLogout(a.screenName) } }
-                        }
-                }
-                TextField("cookies.txt の内容", text: $cookies, axis: .vertical)
-                    .lineLimit(3...6).font(.caption.monospaced())
-                Button("Twitter アカウントを追加") { run { [cookies] c in try await c.twitterCookieLogin(cookiesTXT: cookies) } }
-                    .disabled(cookies.isEmpty || busy)
-            }
-            Section("Bluesky") {
-                ForEach(model.user?.blueskyAccounts ?? []) { a in
-                    LabeledContent(a.name, value: "@\(a.handle)")
-                        .swipeActions {
-                            Button("解除", role: .destructive) { run { try await $0.blueskyLogout(a.handle) } }
-                        }
-                }
-                TextField("ハンドル (例: name.bsky.social)", text: $handle)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                SecureField("アプリパスワード", text: $appPassword)
-                Button("Bluesky アカウントを追加") {
-                    run { [handle, appPassword] c in try await c.blueskyLogin(handle: handle, appPassword: appPassword) }
-                }
-                .disabled(handle.isEmpty || appPassword.isEmpty || busy)
-            }
-            if let error { Section { Text(error).foregroundStyle(.red) } }
-        }
-        .disabled(model.user == nil)
-        .navigationTitle("Twitter / Bluesky")
-    }
-
-    private func run(_ f: @escaping @Sendable (APIClient) async throws -> Void) {
-        guard let c = model.client else { return }
-        busy = true
-        Task {
-            defer { busy = false }
-            do {
-                try await f(c)
-                cookies = ""; appPassword = ""; error = nil
-                await model.reloadUser()
-            } catch { self.error = error.localizedDescription }
-        }
-    }
-}
-
-// MARK: - サーバー管理
-
-/// サーバー設定。JSON の構造をそのままフォームにする (項目が増えても追従できる)。
-struct ServerSettingsScreen: View {
-    @Environment(AppModel.self) private var model
-    @State private var root: JSONValue?
-    @State private var original: JSONValue?
-    @State private var error: String?
-    @State private var saved = false
-
-    var body: some View {
-        Group {
-            if let root, case .object(let sections) = root {
-                Form {
-                    ForEach(sections.keys.sorted(), id: \.self) { key in
-                        if case .object(let fields) = sections[key] {
-                            Section(key) {
-                                ForEach(fields.keys.sorted(), id: \.self) { f in
-                                    JSONField(name: f, value: binding(key, f))
-                                }
-                            }
-                        }
-                    }
-                    if let error { Section { Text(error).foregroundStyle(.red) } }
-                }
-            } else if let error {
-                ContentUnavailableView("読み込めませんでした", systemImage: "exclamationmark.triangle", description: Text(error))
-            } else {
-                ProgressView()
-            }
-        }
-        .navigationTitle("サーバー設定")
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("保存") { Task { await save() } }
-                    .buttonStyle(.glassProminent)
-                    .disabled(root == original)
-            }
-        }
-        .alert("保存しました", isPresented: $saved) {} message: { Text("反映にはサーバーの再起動が必要な項目があります。") }
-        .task {
-            do {
-                guard let data = try await model.client?.serverSettings() else { return }
-                root = try JSONDecoder().decode(JSONValue.self, from: data)
-                original = root
-            } catch { self.error = error.localizedDescription }
-        }
-    }
-
-    private func binding(_ section: String, _ field: String) -> Binding<JSONValue> {
-        Binding(get: {
-            if case .object(let s) = root, case .object(let f) = s[section] { return f[field] ?? .null }
-            return .null
-        }, set: { v in
-            guard case .object(var s) = root, case .object(var f) = s[section] else { return }
-            f[field] = v
-            s[section] = .object(f)
-            root = .object(s)
-        })
-    }
-
-    private func save() async {
-        guard let root, let c = model.client else { return }
-        do {
-            try await c.putServerSettings(try JSONEncoder().encode(root))
-            original = root
-            saved = true
-            error = nil
-        } catch { self.error = error.localizedDescription }
-    }
-}
-
-nonisolated enum JSONValue: Codable, Equatable, Sendable {
-    case null, bool(Bool), number(Double), string(String), array([JSONValue]), object([String: JSONValue])
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.singleValueContainer()
-        if c.decodeNil() { self = .null }
-        else if let b = try? c.decode(Bool.self) { self = .bool(b) }
-        else if let n = try? c.decode(Double.self) { self = .number(n) }
-        else if let s = try? c.decode(String.self) { self = .string(s) }
-        else if let a = try? c.decode([JSONValue].self) { self = .array(a) }
-        else { self = .object(try c.decode([String: JSONValue].self)) }
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.singleValueContainer()
-        switch self {
-        case .null: try c.encodeNil()
-        case .bool(let b): try c.encode(b)
-        case .number(let n):
-            if n == n.rounded(), abs(n) < 1e15 { try c.encode(Int64(n)) } else { try c.encode(n) }
-        case .string(let s): try c.encode(s)
-        case .array(let a): try c.encode(a)
-        case .object(let o): try c.encode(o)
-        }
-    }
-}
-
-private struct JSONField: View {
-    let name: String
-    @Binding var value: JSONValue
-
-    var body: some View {
-        switch value {
-        case .bool(let b):
-            Toggle(name, isOn: Binding(get: { b }, set: { value = .bool($0) }))
-        case .number(let n):
-            LabeledContent(name) {
-                TextField(name, value: Binding(get: { n }, set: { value = .number($0) }), format: .number)
-                    .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
-            }
-        case .string(let s):
-            LabeledContent(name) {
-                TextField(name, text: Binding(get: { s }, set: { value = .string($0) }))
-                    .multilineTextAlignment(.trailing).textInputAutocapitalization(.never).autocorrectionDisabled()
-            }
-        case .null:
-            LabeledContent(name) {
-                TextField("未設定", text: Binding(get: { "" }, set: { value = $0.isEmpty ? .null : .string($0) }))
-                    .multilineTextAlignment(.trailing).textInputAutocapitalization(.never).autocorrectionDisabled()
-            }
-        case .array(let a):
-            LabeledContent(name, value: a.isEmpty ? "なし" : "\(a.count) 件")
-        case .object(let o):
-            LabeledContent(name, value: "\(o.count) 項目")
-        }
-    }
-}
-
-struct UsersScreen: View {
-    @Environment(AppModel.self) private var model
-    @State private var reload = 0
-    @State private var error: String?
-
-    var body: some View {
-        Loader(id: reload) {
-            guard let c = model.client else { throw APIError.invalidServerURL }
-            return try await c.users()
-        } content: { users in
-            List(users) { u in
-                HStack {
-                    VStack(alignment: .leading) {
-                        Text(u.name).font(.headline)
-                        Text(u.isAdmin ? "管理者" : "一般ユーザー").font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if u.id != model.user?.id {
-                        Menu {
-                            Button(u.isAdmin ? "一般ユーザーにする" : "管理者にする") {
-                                act { try await $0.setAdmin(u.name, !u.isAdmin) }
-                            }
-                            Button("削除", role: .destructive) { act { try await $0.deleteUser(u.name) } }
-                        } label: { Image(systemName: "ellipsis.circle") }
-                    }
-                }
-            }
-        }
-        .navigationTitle("ユーザー管理")
-        .alert(error ?? "", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {}
-    }
-
-    private func act(_ f: @escaping @Sendable (APIClient) async throws -> Void) {
-        guard let c = model.client else { return }
-        Task {
-            do { try await f(c); reload += 1 } catch { self.error = error.localizedDescription }
-        }
-    }
-}
-
-struct ServerLogScreen: View {
-    @Environment(AppModel.self) private var model
-    @State private var type = "server"
-    @State private var lines: [String] = []
-    @State private var error: String?
-
-    var body: some View {
-        ScrollViewReader { proxy in
-            List(lines.indices, id: \.self) { i in
-                Text(lines[i]).font(.caption2.monospaced()).textSelection(.enabled).id(i)
-                    .foregroundStyle(lines[i].contains("ERROR") ? .red : lines[i].contains("WARNING") ? .orange : .primary)
-            }
-            .listStyle(.plain)
-            .onChange(of: lines.count) { _, n in if n > 0 { proxy.scrollTo(n - 1, anchor: .bottom) } }
-        }
-        .overlay { if let error, lines.isEmpty { ContentUnavailableView("読み込めませんでした", systemImage: "doc.text", description: Text(error)) } }
-        .navigationTitle("サーバーログ")
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                Picker("種類", selection: $type) {
-                    Text("サーバー").tag("server")
-                    Text("アクセス").tag("access")
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 200)
-            }
-        }
-        .task(id: type) {
-            lines = []
-            guard let c = model.client else { return }
-            do {
-                for try await e in URLSession.shared.serverSentEvents(for: c.request("GET", "/maintenance/logs/\(type)")) {
-                    let data = Data(e.data.utf8)
-                    if e.event == "initial_log_update", let all = try? JSONDecoder().decode([String].self, from: data) {
-                        lines = Array(all.suffix(2000))
-                    } else if let line = try? JSONDecoder().decode(String.self, from: data) {
-                        lines.append(line)
-                    }
-                }
-            } catch is CancellationError {
-            } catch { self.error = error.localizedDescription }
-        }
-    }
-}
-
-struct MaintenanceScreen: View {
-    @Environment(AppModel.self) private var model
-    @State private var status: [MaintenanceTask: MaintenanceTaskStatus] = [:]
-    @State private var confirm: String?
-    @State private var message: String?
-
-    var body: some View {
-        Form {
-            Section {
-                ForEach(MaintenanceTask.allCases) { t in
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(t.label)
-                            Spacer()
-                            Button("実行") { run { try await $0.runMaintenance(t) } }
-                                .buttonStyle(.glass)
-                                .disabled(status[t]?.isRunning == true)
-                        }
-                        if let s = status[t], s.isRunning {
-                            ProgressView(value: s.fraction) {
-                                Text("\(s.processedCount) / \(s.totalCount)").font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-                Button("番組情報を更新") { run { try await $0.updateDatabase() } }
-            }
-            Section {
-                Button("サーバーを再起動") { confirm = "restart" }
-                Button("サーバーを停止", role: .destructive) { confirm = "shutdown" }
-            }
-            if let message { Section { Text(message).foregroundStyle(.secondary) } }
-        }
-        .navigationTitle("メンテナンス")
-        .confirmationDialog(confirm == "shutdown" ? "サーバーを停止しますか？" : "サーバーを再起動しますか？",
-                            isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
-                            titleVisibility: .visible) {
-            Button(confirm == "shutdown" ? "停止" : "再起動", role: .destructive) {
-                let shutdown = confirm == "shutdown"
-                run { c in if shutdown { try await c.shutdownServer() } else { try await c.restartServer() } }
-            }
-        }
-        .task {
-            while !Task.isCancelled {
-                for t in MaintenanceTask.allCases {
-                    if let s = try? await model.client?.maintenanceStatus(t) { status[t] = s }
-                }
-                try? await Task.sleep(for: .seconds(2))
-            }
-        }
-    }
-
-    private func run(_ f: @escaping @Sendable (APIClient) async throws -> Void) {
-        guard let c = model.client else { return }
-        Task {
-            do { try await f(c); message = "実行しました。" } catch { message = error.localizedDescription }
-        }
     }
 }
 
@@ -702,9 +562,22 @@ struct AboutScreen: View {
                 Link("このアプリのソースコード", destination: URL(string: "https://github.com/keewai704/KonomiTV-Mobile")!)
             }
             Section("ライセンス") {
-                Text("ライブ再生に VLCKit (LGPL 2.1) を使っています。").font(.footnote)
+                Text("映像の再生に VLCKit (LGPL 2.1)、データ放送に web-bml (MIT) を使っています。").font(.footnote)
             }
         }
         .navigationTitle("このアプリについて")
+    }
+}
+
+private extension UIImage {
+    /// 中央を正方形に切り抜いたアイコン。
+    func squareIcon(_ side: CGFloat) -> Data? {
+        let f = UIGraphicsImageRendererFormat()
+        f.scale = 1
+        let k = side / max(min(size.width, size.height), 1)
+        let s = CGSize(width: size.width * k, height: size.height * k)
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: f).jpegData(withCompressionQuality: 0.85) { _ in
+            draw(in: CGRect(x: (side - s.width) / 2, y: (side - s.height) / 2, width: s.width, height: s.height))
+        }
     }
 }

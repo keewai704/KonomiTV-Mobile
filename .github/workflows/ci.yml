@@ -62,10 +62,9 @@ jobs:
           name: build-log
           path: build.log
 
-  # main への push ごとに未署名 IPA を作り、pre-release "nightly" を最新の 1 件だけに置き換える。
+  # 未署名 IPA を作る。main への push では pre-release "nightly" を最新の 1 件に置き換え、PR と手動実行では成果物として残す。
   release:
-    name: Pre-release
-    if: github.event_name == 'push'
+    name: Unsigned IPA
     needs: [core, app]
     runs-on: macos-26
     timeout-minutes: 60
@@ -96,7 +95,15 @@ jobs:
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/KonomiTV.app Payload/
           zip -qry KonomiTV.ipa Payload
+      - name: Upload IPA
+        if: github.event_name != 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: KonomiTV-ipa
+          path: KonomiTV.ipa
+          retention-days: 7
       - name: Replace pre-release
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

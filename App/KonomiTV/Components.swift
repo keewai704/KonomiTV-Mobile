@@ -147,14 +147,12 @@ struct VideoThumbnail: View {
         RemoteImage(url: model.client?.thumbnailURL(program.id))
             .aspectRatio(16 / 9, contentMode: .fit)
             .overlay(alignment: .bottomTrailing) {
-                if showsDuration {
-                    Text(program.isRecording ? "録画中" : Format.duration(program.recordedVideo.duration))
-                        .font(.caption2.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(program.isRecording ? AnyShapeStyle(.red) : AnyShapeStyle(.black.opacity(0.7)), in: .capsule)
-                        .padding(6)
-                }
+                if showsDuration { badge(Format.duration(program.recordedVideo.duration), .black.opacity(0.7)) }
+            }
+            .overlay(alignment: .topLeading) {
+                if program.isRecording { badge("録画中", .red) }
+                else if program.analysisFailed { badge("解析失敗", .orange) }
+                else if program.isPartiallyRecorded { badge("一部のみ録画", .orange) }
             }
             .overlay(alignment: .bottom) {
                 if let pos = settings.position(for: program.id), program.recordedVideo.duration > 0 {
@@ -164,6 +162,15 @@ struct VideoThumbnail: View {
                 }
             }
             .clipShape(.rect(cornerRadius: 12))
+    }
+
+    private func badge(_ text: String, _ color: Color) -> some View {
+        Text(text)
+            .font(.caption2.weight(.semibold).monospacedDigit())
+            .foregroundStyle(.white)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(color, in: .capsule)
+            .padding(6)
     }
 }
 

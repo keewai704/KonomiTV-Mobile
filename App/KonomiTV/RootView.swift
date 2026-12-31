@@ -15,6 +15,11 @@ enum Route: Hashable {
     case captures
     case capturePrograms
     case captureProgram(CaptureProgram)
+    /// 放送中の番組のキャプチャ。
+    case programCaptures(CaptureQuery.Event, String)
+    case recordedCaptures(Int, String)
+    case captureTags
+    case tagCaptures(CaptureTag)
     case offline
     case mylist
     case history
@@ -28,14 +33,18 @@ extension View {
             case .video(let p): VideoDetailScreen(program: p)
             case .seriesList: SeriesListScreen()
             case .series(let id): SeriesScreen(id: id)
-            case .program(let p): ProgramDetailScreen(program: p)
+            case .program(let p): ProgramDetailScreen(program: p, pushed: true)
             case .reservation(let r): ReservationDetailScreen(reservation: r)
             case .conditions: ConditionsScreen()
             case .condition(let c): ConditionEditor(condition: c)
             case .ranking: RankingScreen()
             case .captures: CapturesScreen()
             case .capturePrograms: CaptureProgramsScreen()
-            case .captureProgram(let p): CapturesScreen(program: p)
+            case .captureProgram(let p): CapturesScreen(scope: .program(p))
+            case .programCaptures(let e, let title): CapturesScreen(scope: .event(e, title))
+            case .recordedCaptures(let id, let title): CapturesScreen(scope: .recorded(id, title))
+            case .captureTags: CaptureTagsScreen()
+            case .tagCaptures(let t): CapturesScreen(scope: .tag(t))
             case .offline: OfflineScreen()
             case .mylist: MyListScreen()
             case .history: HistoryScreen()
@@ -119,14 +128,16 @@ struct MainTabs: View {
         .overlay {
             if let item = model.playing {
                 PlayerScreen(item: item)
-                    .id(item.id)
                     .opacity(model.playerMinimized ? 0 : 1)
                     .allowsHitTesting(!model.playerMinimized)
                     .accessibilityHidden(model.playerMinimized)
                     .transition(.move(edge: .bottom))
             }
         }
-        .animation(.smooth(duration: 0.3), value: model.playing?.id)
+        .overlay(alignment: .bottom) {
+            ToastView().padding(.bottom, 56)
+        }
+        .animation(.smooth(duration: 0.3), value: model.playing != nil)
         .animation(.smooth(duration: 0.3), value: model.playerMinimized)
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await model.refresh() } }
@@ -135,5 +146,24 @@ struct MainTabs: View {
 
     private func stack<V: View>(@ViewBuilder _ content: () -> V) -> some View {
         NavigationStack { content().withRoutes() }
+    }
+}
+
+/// 画面の下に短く出す知らせ。シートの上にも出せるよう、必要な画面に重ねる。
+struct ToastView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let t = model.toast {
+            Text(t)
+                .font(.subheadline.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 18).padding(.vertical, 12)
+                .glassEffect(.regular, in: .rect(cornerRadius: 22))
+                .padding(.horizontal).padding(.bottom, 16)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .allowsHitTesting(false)
+                .onAppear { AccessibilityNotification.Announcement(t).post() }
+        }
     }
 }

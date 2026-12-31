@@ -37,6 +37,7 @@ export type BridgeMessage =
   | { type: 'usedKeys', keys: string[] }
   | { type: 'videoRect', rect: VideoRect | null, pageSize: PageSize }
   | { type: 'programPF', presentOrFollowing: 'Present' | 'Following', program: ProgramPFProgram }
+  | { type: 'storage', key: string, value: string | null }
   | { type: 'error', title: string, message: string, code?: string }
   | { type: 'log', message: string }
 
@@ -134,6 +135,11 @@ export class Bridge {
 
   programPF(presentOrFollowing: 'Present' | 'Following', program: ProgramPFProgram): void {
     this.post({ type: 'programPF', presentOrFollowing, program })
+  }
+
+  /** NVRAM の書き込み (value が null なら削除) */
+  storage(key: string, value: string | null): void {
+    this.post({ type: 'storage', key, value })
   }
 
   error(title: string, message: string, code?: string): void {

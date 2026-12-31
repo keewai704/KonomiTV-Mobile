@@ -1,0 +1,428 @@
+import KonomiCore
+import SwiftUI
+
+/// 映像・コメント・データ放送・操作を重ねる。ライブと録画番組で共通。
+struct PlayerSurface: View {
+    let session: PlayerSession
+    @Binding var showsPanel: Bool
+    @Binding var showsControls: Bool
+    let close: () -> Void
+    @Environment(AppModel.self) private var model
+    @Environment(AppSettings.self) private var settings
+    @State private var showsRemote = false
+    @State private var showsCrop = false
+    @State private var hideTask: Task<Void, Never>?
+    @State private var scrub: Double?
+    @State private var tiles = SeekTiles()
+
+    private var player: VLCPlayer { session.player }
+    private var bml: DataBroadcasting { session.bml }
+
+    var body: some View {
+        ZStack {
+            video
+            if bml.state != .off {
+                DataBroadcastingLayer(controller: bml)
+                    .opacity(bml.state == .visible ? 1 : 0)
+                    .allowsHitTesting(false)
+            }
+            CommentOverlay(source: session.comments, lanes: session.lanes, running: player.state != .paused)
+            backdrop
+            status
+            // 隠している間も押せないだけで残し、画面の読み上げには出さない
+            controls
+                .opacity(showsControls ? 1 : 0)
+                .allowsHitTesting(showsControls)
+                .accessibilityHidden(!showsControls)
+        }
+        .clipped()
+        .contentShape(.rect)
+        .onTapGesture {
+            withAnimation(.easeOut(duration: 0.2)) { showsControls.toggle() }
+            scheduleHide()
+        }
+        .onContinuousHover { phase in
+            guard case .active = phase else { return }
+            if !showsControls { withAnimation { showsControls = true } }
+            scheduleHide()
+        }
+        .accessibilityAction(named: showsControls ? "操作を隠す" : "操作を表示") { showsControls.toggle() }
+        .onAppear { scheduleHide() }
+        .onChange(of: player.state) { scheduleHide() }
+        .task(id: session.video?.id) { await tiles.load(session.video, client: model.client) }
+        .sheet(isPresented: $showsRemote) { RemoteControlSheet(controller: bml) }
+        .sheet(isPresented: $showsCrop) { ScreenCropSheet() }
+    }
+
+    private var video: some View {
+        GeometryReader { geo in
+            // データ放送が映像の位置を決めているときは、その矩形に映像を収める
+            let r = bml.state == .visible ? bml.videoRect ?? CGRect(x: 0, y: 0, width: 1, height: 1) : CGRect(x: 0, y: 0, width: 1, height: 1)
+            let w = geo.size.width * r.width, h = geo.size.height * r.height
+            // L 字画面の切り取り: 映像を大きく置いて、見せる範囲だけを残す
+            let c = settings.local.crop.visibleRect ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+            VLCSurface(view: player.view)
+                .frame(width: w / c.width, height: h / c.height)
+                .offset(x: -c.minX * w / c.width, y: -c.minY * h / c.height)
+                .frame(width: w, height: h, alignment: .topLeading)
+                .clipped()
+                .offset(x: geo.size.width * r.minX, y: geo.size.height * r.minY)
+                .onChange(of: geo.size, initial: true) { _, size in
+                    session.surfaceSize = size
+                    bml.resize(size)
+                }
+        }
+    }
+
+    /// 映像が出るまでの背景。
+    @ViewBuilder private var backdrop: some View {
+        if player.state == .loading || player.state == .idle, let p = session.video {
+            RemoteImage(url: model.client?.thumbnailURL(p.id), contentMode: .fit) { Color.black }
+                .opacity(0.35)
+                .allowsHitTesting(false)
+        } else if session.channel?.channel.isRadiochannel == true || (player.state == .loading && settings.synced.showsPlayerBackgroundImage) {
+            LinearGradient(colors: settings.synced.usesPureBlackPlayerBackground ? [.black] : [Color(white: 0.16), .black],
+                           startPoint: .top, endPoint: .bottom)
+                .allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder private var status: some View {
+        let offline = session.streamStatus?.status == .offline ? session.streamStatus?.detail : nil
+        if let message = offline ?? failure {
+            VStack(spacing: 10) {
+                Image(systemName: offline == nil ? "exclamationmark.triangle" : "tv.slash").font(.title)
+                Text(message).font(.subheadline).multilineTextAlignment(.center)
+                Button("再試行", systemImage: "arrow.clockwise") { session.restart() }.buttonStyle(.glass)
+            }
+            .padding()
+        } else if player.state == .loading || player.state == .idle || session.streamStatus?.status == .standby {
+            VStack(spacing: 12) {
+                if let c = session.channel?.channel { ChannelLogo(channel: c, height: 40) }
+                ProgressView().controlSize(.large).tint(.white)
+                if let d = session.streamStatus?.detail, session.streamStatus?.status == .standby {
+                    Text(d).font(.footnote).foregroundStyle(.white.opacity(0.8)).multilineTextAlignment(.center)
+                }
+            }
+            .padding()
+            .allowsHitTesting(false)
+        } else if session.channel?.channel.isRadiochannel == true, let c = session.channel?.channel {
+            VStack(spacing: 12) {
+                ChannelLogo(channel: c, height: 56)
+                Label("ラジオ", systemImage: "radio").font(.headline)
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
+    private var failure: String? { if case .failed(let m) = player.state { m } else { nil } }
+
+    // MARK: 操作
+
+    private var controls: some View {
+        ZStack {
+            LinearGradient(stops: [.init(color: .black.opacity(0.55), location: 0), .init(color: .clear, location: 0.35),
+                                   .init(color: .clear, location: 0.6), .init(color: .black.opacity(0.6), location: 1)],
+                           startPoint: .top, endPoint: .bottom)
+                .allowsHitTesting(false)
+            transport
+            VStack(spacing: 0) {
+                topBar
+                Spacer(minLength: 0)
+                bottomBar
+            }
+        }
+        .foregroundStyle(.white)
+        .tint(.white)
+    }
+
+    private var topBar: some View {
+        HStack(alignment: .top, spacing: 8) {
+            iconButton("chevron.down", "閉じる", action: close)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(session.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                if let s = session.subtitle { Text(s).font(.caption).foregroundStyle(.white.opacity(0.75)).lineLimit(1) }
+            }
+            .padding(.top, 4)
+            .shadow(radius: 3)
+            Spacer(minLength: 0)
+            if session.isLive { iconButton("pip.enter", "ピクチャ・イン・ピクチャ") { player.startPictureInPicture() } }
+            iconButton(session.capturing ? "camera.fill" : "camera", "キャプチャ") { Task { await session.capture(withComments: false) } }
+                .contextMenu {
+                    Button("キャプチャ", systemImage: "camera") { Task { await session.capture(withComments: false) } }
+                    Button("コメントも入れてキャプチャ", systemImage: "text.bubble") { Task { await session.capture(withComments: true) } }
+                }
+            optionsMenu
+        }
+        .padding(8)
+    }
+
+    private var transport: some View {
+        HStack(spacing: 28) {
+            if session.isLive {
+                transportButton("chevron.up", "前のチャンネル", size: 48) { session.stepChannel(settings.synced.reversesChannelUpDown ? 1 : -1) }
+                    .disabled(session.siblings.count < 2)
+            } else {
+                transportButton("gobackward.10", "10 秒戻す", size: 48) { player.jump(by: -10) }
+            }
+            transportButton(player.state == .playing ? "pause.fill" : "play.fill", player.state == .playing ? "一時停止" : "再生", size: 64) {
+                if player.state == .ended { session.restart() } else { player.togglePause() }
+            }
+            if session.isLive {
+                transportButton("chevron.down", "次のチャンネル", size: 48) { session.stepChannel(settings.synced.reversesChannelUpDown ? -1 : 1) }
+                    .disabled(session.siblings.count < 2)
+            } else {
+                transportButton("goforward.30", "30 秒送る", size: 48) { player.jump(by: 30) }
+            }
+        }
+        // 読み込み中と失敗の表示に重ねない
+        .opacity(player.state == .loading || failure != nil ? 0 : 1)
+    }
+
+    private func transportButton(_ symbol: String, _ label: String, size: CGFloat, action: @escaping () -> Void) -> some View {
+        Button { action(); scheduleHide() } label: {
+            Image(systemName: symbol).font(size > 50 ? .title : .title3).frame(width: size, height: size).contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .accessibilityLabel(label)
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 2) {
+            if let scrub, let image = tiles.image(at: scrub) {
+                VStack(spacing: 2) {
+                    Image(uiImage: image).resizable().aspectRatio(16 / 9, contentMode: .fit).frame(width: 150).clipShape(.rect(cornerRadius: 8))
+                    Text(Format.clock(scrub)).font(.caption.weight(.semibold).monospacedDigit())
+                }
+                .padding(.bottom, 4)
+            }
+            HStack(spacing: 8) {
+                if session.isLive { liveClock } else { seekBar }
+                iconButton(player.showsCaptions ? "captions.bubble.fill" : "captions.bubble", player.showsCaptions ? "字幕を隠す" : "字幕を表示") {
+                    toggleCaptions()
+                }
+                iconButton(settings.local.showsComments ? "text.bubble.fill" : "text.bubble",
+                           settings.local.showsComments ? "コメントを隠す" : "コメントを表示") { settings.local.showsComments.toggle() }
+                if session.isLive, settings.local.dataBroadcasting {
+                    Button { session.toggleBML(); scheduleHide() } label: {
+                        Group { if bml.state == .loading { ProgressView().tint(.white) } else { Text("d").font(.headline) } }
+                            .frame(width: 40, height: 40).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("データ放送")
+                    if bml.state == .visible { iconButton("av.remote", "リモコン") { showsRemote = true } }
+                }
+                iconButton(showsPanel ? "arrow.up.left.and.arrow.down.right" : "sidebar.trailing", showsPanel ? "全画面にする" : "パネルを表示") {
+                    withAnimation(.smooth(duration: 0.3)) { showsPanel.toggle() }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 6)
+    }
+
+    private func toggleCaptions() {
+        player.showsCaptions.toggle()
+        settings.local.showsCaptions = player.showsCaptions
+        if player.showsCaptions, !player.hasCaptions { session.show("この番組には字幕がありません") }
+    }
+
+    private var liveClock: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            HStack(spacing: 8) {
+                if let p = session.channel?.programPresent {
+                    Text("\(p.startTime.hourMinute) – \(p.endTime.hourMinute)").font(.caption.monospacedDigit()).fixedSize()
+                    ProgressView(value: p.progress(at: ctx.date)).tint(.white)
+                } else {
+                    Spacer()
+                }
+            }
+        }
+    }
+
+    private var seekBar: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(Format.clock(scrub ?? player.time))
+                if settings.synced.showsOriginalBroadcastTime, let start = session.video?.recordedVideo.recordingStartTime {
+                    Text(start.addingTimeInterval(scrub ?? player.time).hourMinuteSecond).font(.caption2).foregroundStyle(.white.opacity(0.7))
+                }
+            }
+            Slider(value: Binding(get: { scrub ?? min(player.time, max(player.length, 1)) }, set: { scrub = $0 }),
+                   in: 0...max(player.length, 1)) { editing in
+                if !editing, let s = scrub { player.seek(to: s); scrub = nil }
+                scheduleHide(paused: editing)
+            }
+            .overlay { cmMarks.allowsHitTesting(false) }
+            .disabled(player.length <= 0)
+            .accessibilityLabel("再生位置")
+            .accessibilityValue(Format.clock(player.time))
+            Text(Format.clock(player.length))
+        }
+        .font(.caption.monospacedDigit())
+    }
+
+    /// CM の区間をシークバーの下に示す。
+    @ViewBuilder private var cmMarks: some View {
+        if let cm = session.video?.recordedVideo.cmSections, !cm.isEmpty, player.length > 0 {
+            GeometryReader { geo in
+                ForEach(cm, id: \.self) { s in
+                    Capsule().fill(.yellow.opacity(0.8))
+                        .frame(width: max(2, geo.size.width * (s.endTime - s.startTime) / player.length), height: 2)
+                        .offset(x: geo.size.width * s.startTime / player.length, y: geo.size.height / 2 + 7)
+                }
+            }
+        }
+    }
+
+    // MARK: メニュー
+
+    private var optionsMenu: some View {
+        Menu {
+            Menu("画質: \(session.quality.label)", systemImage: "sparkles.tv") {
+                Picker("画質", selection: Binding(get: { session.quality }, set: { session.setQuality($0) })) {
+                    ForEach(qualities) { Text($0.label).tag($0) }
+                }
+            }
+            .disabled(session.channel?.channel.isRadiochannel == true || (session.video.map { OfflineVideoStore.shared.fileURL(for: $0.id) != nil } ?? false))
+            if player.audioTracks.count > 1 {
+                Menu("音声: \(player.audioTracks[min(player.selectedAudio, player.audioTracks.count - 1)])", systemImage: "waveform") {
+                    Picker("音声", selection: Binding(get: { player.selectedAudio }, set: { player.selectAudio($0) })) {
+                        ForEach(player.audioTracks.indices, id: \.self) { Text(player.audioTracks[$0]).tag($0) }
+                    }
+                }
+            }
+            if !session.isLive {
+                Menu("再生速度: \(Self.rateLabel(player.rate))", systemImage: "gauge.with.dots.needle.67percent") {
+                    Picker("再生速度", selection: Binding(get: { player.rate }, set: { player.rate = $0 })) {
+                        ForEach([0.25, 0.5, 0.75, 1, 1.1, 1.25, 1.5, 1.75, 2] as [Float], id: \.self) { Text(Self.rateLabel($0)).tag($0) }
+                    }
+                }
+                Button("ピクチャ・イン・ピクチャ", systemImage: "pip.enter") { player.startPictureInPicture() }
+            }
+            Divider()
+            Button("コメントも入れてキャプチャ", systemImage: "text.below.photo") { Task { await session.capture(withComments: true) } }
+            Toggle("文字スーパーを表示", systemImage: "text.badge.star", isOn: Binding(get: { player.showsSuperimpose }, set: {
+                player.showsSuperimpose = $0
+                if session.isLive { settings.synced.tvShowsSuperimpose = $0 } else { settings.synced.videoShowsSuperimpose = $0 }
+            }))
+            Button("L 字画面を切り取る…", systemImage: "crop") { showsCrop = true }
+            Toggle("消音", systemImage: "speaker.slash", isOn: Binding(get: { player.isMuted }, set: { player.isMuted = $0 }))
+            Button("再生をやり直す", systemImage: "arrow.clockwise") { session.restart() }
+        } label: {
+            Image(systemName: "ellipsis").font(.body.weight(.semibold)).frame(width: 40, height: 40).contentShape(.rect)
+        }
+        .menuOrder(.fixed)
+        .accessibilityLabel("その他の操作")
+        .simultaneousGesture(TapGesture().onEnded { scheduleHide(paused: true) })
+    }
+
+    private var qualities: [VideoQuality] {
+        session.isLive || session.video?.canPlayOriginal == true ? VideoQuality.allCases : VideoQuality.encoded
+    }
+
+    private static func rateLabel(_ r: Float) -> String { r == 1 ? "標準" : "\(r.formatted())×" }
+
+    private func iconButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button {
+            action()
+            scheduleHide()
+        } label: {
+            Image(systemName: symbol).font(.body.weight(.medium)).frame(width: 40, height: 40).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .shadow(radius: 3)
+        .accessibilityLabel(label)
+    }
+
+    private func scheduleHide(paused: Bool = false) {
+        hideTask?.cancel()
+        guard !paused, !UIAccessibility.isVoiceOverRunning else { return }
+        hideTask = Task {
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled, player.state == .playing, scrub == nil { withAnimation { showsControls = false } }
+        }
+    }
+}
+
+// MARK: - シークバーのサムネイル
+
+/// 録画番組のサムネイルを並べた 1 枚の画像から、位置に合う 1 コマを切り出す。
+@Observable
+final class SeekTiles {
+    private var sheet: CGImage?
+    @ObservationIgnored private var tile: RecordedVideo.ThumbnailInfo.Tile?
+    @ObservationIgnored private var video: Int?
+
+    func load(_ program: RecordedProgram?, client: APIClient?) async {
+        guard program?.id != video else { return }
+        video = program?.id
+        sheet = nil
+        tile = program?.recordedVideo.thumbnailInfo?.tile
+        guard let id = video, tile != nil, let url = client?.tiledThumbnailURL(id),
+              let (data, _) = try? await URLSession.shared.data(from: url) else { return }
+        // 元の画像は横 16,000 px を超えることがあるので、半分に縮めて持つ
+        let image = await Task.detached { () -> CGImage? in
+            guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+            return CGImageSourceCreateThumbnailAtIndex(src, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: 8192,
+            ] as CFDictionary)
+        }.value
+        if video == id { sheet = image }
+    }
+
+    func image(at time: Double) -> UIImage? {
+        guard let sheet, let t = tile, t.intervalSec > 0, t.columnCount > 0, t.imageWidth > 0 else { return nil }
+        let i = min(max(Int(time / t.intervalSec), 0), t.totalTiles - 1)
+        let scale = CGFloat(sheet.width) / CGFloat(t.imageWidth)
+        let r = CGRect(x: CGFloat(i % t.columnCount * t.tileWidth) * scale, y: CGFloat(i / t.columnCount * t.tileHeight) * scale,
+                       width: CGFloat(t.tileWidth) * scale, height: CGFloat(t.tileHeight) * scale)
+        return sheet.cropping(to: r).map { UIImage(cgImage: $0) }
+    }
+}
+
+// MARK: - L 字画面の切り取り
+
+struct ScreenCropSheet: View {
+    @Environment(AppSettings.self) private var settings
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        @Bindable var settings = settings
+        NavigationStack {
+            Form {
+                Section {
+                    Toggle("L 字画面を切り取る", isOn: $settings.local.crop.enabled)
+                } footer: {
+                    Text("災害情報などで映像が小さくなっているとき、映像の部分だけを拡大して表示します。")
+                }
+                Section {
+                    slider("拡大率", $settings.local.crop.zoom, 100...200)
+                    slider("横の位置", $settings.local.crop.x, 0...100)
+                    slider("縦の位置", $settings.local.crop.y, 0...100)
+                    Picker("拡大の起点", selection: $settings.local.crop.origin) {
+                        ForEach(ScreenCrop.Origin.allCases) { Text($0.label).tag($0) }
+                    }
+                    Button("位置を元に戻す") {
+                        settings.local.crop = ScreenCrop(enabled: settings.local.crop.enabled)
+                    }
+                }
+                .disabled(!settings.local.crop.enabled)
+            }
+            .navigationTitle("L 字画面の切り取り")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完了", systemImage: "checkmark") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationBackgroundInteraction(.enabled)
+    }
+
+    private func slider(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>) -> some View {
+        LabeledContent {
+            Slider(value: value, in: range, step: 1).accessibilityLabel(title)
+            Text("\(Int(value.wrappedValue))%").monospacedDigit().frame(width: 48, alignment: .trailing)
+        } label: { Text(title).frame(width: 90, alignment: .leading) }
+    }
+}

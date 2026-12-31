@@ -157,7 +157,30 @@ public struct ReservationConditions: Codable, Sendable {
 }
 
 public struct RecordSettingsPresets: Codable, Sendable {
+    public var globalDefaults: GlobalDefaults?
     public var presets: [Preset]
+
+    /// 録画設定で「既定」を選んだときに EDCB が使う値。
+    public struct GlobalDefaults: Codable, Sendable, Hashable {
+        public var recordingStartMargin: Int
+        public var recordingEndMargin: Int
+        public var captionRecordingMode: RecordSettings.OptionalMode
+        public var dataBroadcastingRecordingMode: RecordSettings.OptionalMode
+        public var postRecordingMode: RecordSettings.PostRecordingMode
+
+        enum CodingKeys: String, CodingKey {
+            case recordingStartMargin = "recording_start_margin"
+            case recordingEndMargin = "recording_end_margin"
+            case captionRecordingMode = "caption_recording_mode"
+            case dataBroadcastingRecordingMode = "data_broadcasting_recording_mode"
+            case postRecordingMode = "post_recording_mode"
+        }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case presets
+        case globalDefaults = "global_defaults"
+    }
 
     public struct Preset: Codable, Sendable, Hashable, Identifiable {
         public var id: Int

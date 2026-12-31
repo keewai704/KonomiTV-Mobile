@@ -32,6 +32,9 @@ enum ServerDate {
     static func format(_ d: Date) -> String {
         d.formatted(Date.ISO8601FormatStyle(timeZone: TimeZone(identifier: "Asia/Tokyo") ?? .current))
     }
+
+    /// yyyy-MM-dd (日本時間)。
+    static func day(_ d: Date) -> String { String(format(d).prefix(10)) }
 }
 
 /// KonomiTV サーバーの REST API。値型で持ち運べ、トークンは呼び出し側が差し替える。
@@ -61,13 +64,30 @@ public struct APIClient: Sendable {
 
     public func url(_ path: String, query: [String: String?] = [:]) -> URL {
         var c = URLComponents(url: baseURL.appendingPathComponent("api" + path), resolvingAgainstBaseURL: false)!
-        let items = query.compactMap { k, v in v.map { URLQueryItem(name: k, value: $0) } }.sorted { $0.name < $1.name }
-        if !items.isEmpty {
-            c.queryItems = items
-            // URLComponents は "+" を符号化しない。サーバーは "+" を空白と読むので、日時の "+09:00" が壊れる。
-            c.percentEncodedQuery = c.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-        }
+        Self.setQuery(query.compactMap { k, v in v.map { URLQueryItem(name: k, value: $0) } }.sorted { $0.name < $1.name }, on: &c)
         return c.url!
+    }
+
+    /// 同じ名前を何度も使うクエリ (ids=1&ids=2) の URL。
+    public func url(_ path: String, items: [URLQueryItem]) -> URL {
+        var c = URLComponents(url: baseURL.appendingPathComponent("api" + path), resolvingAgainstBaseURL: false)!
+        Self.setQuery(items, on: &c)
+        return c.url!
+    }
+
+    /// パスの 1 区切りに入れる値を符号化済みにした URL (Bluesky の at:// など、"/" を含む値のため)。
+    func url(segments: [String]) -> URL {
+        var c = URLComponents(url: baseURL.appendingPathComponent("api"), resolvingAgainstBaseURL: false)!
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        c.percentEncodedPath += segments.map { "/" + ($0.addingPercentEncoding(withAllowedCharacters: allowed) ?? $0) }.joined()
+        return c.url!
+    }
+
+    private static func setQuery(_ items: [URLQueryItem], on c: inout URLComponents) {
+        guard !items.isEmpty else { return }
+        c.queryItems = items
+        // URLComponents は "+" を符号化しない。サーバーは "+" を空白と読むので、日時の "+09:00" が壊れる。
+        c.percentEncodedQuery = c.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
     }
 
     public static let decoder: JSONDecoder = {
@@ -134,6 +154,12 @@ public struct APIClient: Sendable {
 
     public func get<T: Decodable>(_ path: String, query: [String: String?] = [:], as: T.Type = T.self) async throws -> T {
         try decode(try await send(request("GET", path, query: query)))
+    }
+
+    public func get<T: Decodable>(_ path: String, items: [URLQueryItem], as: T.Type = T.self) async throws -> T {
+        var r = request("GET", path)
+        r.url = url(path, items: items)
+        return try decode(try await send(r))
     }
 
     public func decode<T: Decodable>(_ data: Data) throws -> T {

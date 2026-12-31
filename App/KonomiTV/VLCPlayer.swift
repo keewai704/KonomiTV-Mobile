@@ -19,9 +19,13 @@ final class VLCPlayer {
     private(set) var audioTracks: [String] = []
     private(set) var selectedAudio = 0
     private(set) var hasCaptions = false
+    private(set) var hasSuperimpose = false
     private(set) var isPictureInPictureActive = false
     var showsCaptions = false { didSet { applyCaptions() } }
+    var showsSuperimpose = false { didSet { applyCaptions() } }
     var isMuted = false { didSet { player.audio?.isMuted = isMuted } }
+    /// 0〜200 %
+    var volume: Int32 = 100 { didSet { player.audio?.volume = volume } }
     var rate: Float = 1 { didSet { player.rate = rate } }
 
     /// 再生位置が進むたびに呼ぶ (コメントの過去ログ用)。
@@ -48,6 +52,7 @@ final class VLCPlayer {
         proxy.onState = { [weak self] s in self?.update(s) }
         proxy.onTime = { [weak self] ms in self?.timeChanged(ms) }
         proxy.onLength = { [weak self] ms in self?.length = Double(ms) / 1000 }
+        proxy.onTracks = { [weak self] in self?.updateTracks() }
         player.delegate = proxy
 
         let pip = view.pipMedia
@@ -64,12 +69,16 @@ final class VLCPlayer {
     }
 
     struct CaptionStyle {
-        var rounded = true
+        /// WebUI のフォント名。iOS にはないので、近い書体で描く。
+        var font = "Windows TV MaruGothic"
+        var bordered = true
         var background = false
+
+        var isRounded: Bool { ["Maru", "Rounded", "Rd S"].contains { font.contains($0) } }
     }
 
-    /// `startAt` は録画番組の再生を始める位置 (秒)。
-    func open(_ url: URL, live: Bool, captions: CaptionStyle, startAt: Double? = nil) {
+    /// `startAt` は録画番組の再生を始める位置 (秒)。`buffer` は先読みの長さ (ミリ秒)。
+    func open(_ url: URL, live: Bool, captions: CaptionStyle, buffer: Int, startAt: Double? = nil) {
         state = .loading
         isLive = live
         time = 0
@@ -77,11 +86,13 @@ final class VLCPlayer {
         pendingSeek = startAt.flatMap { $0 > 1 ? $0 : nil }
         guard let media = VLCMedia(url: url) else { state = .failed("URL を開けません。"); return }
         media.addOption(":avcodec-hw=any")
-        media.addOption(":network-caching=\(live ? 1500 : 1000)")
-        if live { media.addOption(":live-caching=1500") }
+        media.addOption(":network-caching=\(buffer)")
+        if live { media.addOption(":live-caching=\(buffer)") }
         // 字幕は libaribcaption で描く
-        media.addOption(":aribcaption-font=\(captions.rounded ? "Hiragino Maru Gothic ProN" : "Hiragino Sans")")
+        media.addOption(":aribcaption-font=\(captions.isRounded ? "Hiragino Maru Gothic ProN" : "Hiragino Sans")")
         if !captions.background { media.addOption(":aribcaption-ignore-background") }
+        if captions.bordered { media.addOption(":aribcaption-force-stroke-text") }
+        rate = 1
         player.media = media
         player.play()
     }
@@ -129,9 +140,33 @@ final class VLCPlayer {
         return nil
     }
 
+    /// 字幕を消してから撮る。消した字幕は、次の字幕が届くまで戻らない。
+    func snapshotWithoutCaptions() async -> UIImage? {
+        player.deselectAllTextTracks()
+        // 止めている間は次のフレームが描かれず、字幕の消えた映像にならない
+        if state == .paused { player.gotoNextFrame() }
+        try? await Task.sleep(for: .milliseconds(200))
+        defer { applyCaptions() }
+        return await snapshot()
+    }
+
+    /// 字幕と文字スーパーは別のトラック。放送では字幕が先に並ぶ。
     private func applyCaptions() {
-        if showsCaptions, let t = player.textTracks.first { t.isSelectedExclusively = true }
-        else { player.deselectAllTextTracks() }
+        let tracks = player.textTracks
+        let on = Array((showsCaptions ? tracks.prefix(1) : []) + (showsSuperimpose ? tracks.dropFirst() : []))
+        if on.isEmpty { player.deselectAllTextTracks() } else { player.selectTextTracks(on) }
+    }
+
+    private func updateTracks() {
+        audioTracks = player.audioTracks.enumerated().map { i, t in
+            t.trackName.isEmpty ? (i == 0 ? "主音声" : "副音声") : t.trackName
+        }
+        selectedAudio = player.audioTracks.firstIndex { $0.isSelected } ?? 0
+        let count = player.textTracks.count
+        guard hasCaptions != (count > 0) || hasSuperimpose != (count > 1) else { return }
+        hasCaptions = count > 0
+        hasSuperimpose = count > 1
+        applyCaptions()
     }
 
     private func timeChanged(_ ms: Double) {
@@ -150,10 +185,7 @@ final class VLCPlayer {
         case .playing:
             state = .playing
             isSeekable = player.isSeekable
-            audioTracks = player.audioTracks.enumerated().map { i, t in
-                t.trackName.isEmpty ? (i == 0 ? "主音声" : "副音声") : t.trackName
-            }
-            hasCaptions = !player.textTracks.isEmpty
+            updateTracks()
             applyCaptions()
         case .paused: state = .paused
         case .error: state = .failed("再生できませんでした。")
@@ -177,6 +209,15 @@ nonisolated final class VLCPlayerDelegate: NSObject, VLCMediaPlayerDelegate, @un
     var onState: (@MainActor (VLCMediaPlayerState) -> Void)?
     var onTime: (@MainActor (Double) -> Void)?
     var onLength: (@MainActor (Int64) -> Void)?
+    var onTracks: (@MainActor () -> Void)?
+
+    func mediaPlayerTrackAdded(_ trackId: String, with trackType: VLCMedia.TrackType) { tracksChanged() }
+    func mediaPlayerTrackRemoved(_ trackId: String, with trackType: VLCMedia.TrackType) { tracksChanged() }
+
+    private func tracksChanged() {
+        let f = onTracks
+        Task { @MainActor in f?() }
+    }
 
     func mediaPlayerStateChanged(_ newState: VLCMediaPlayerState) {
         let f = onState
@@ -214,190 +255,6 @@ struct VLCSurface: UIViewRepresentable {
         if view.superview !== host {
             view.frame = host.bounds
             host.addSubview(view)
-        }
-    }
-}
-
-// MARK: - 映像と操作
-
-/// 映像・コメント・データ放送・操作を重ねる。ライブと録画番組で共通。
-struct PlayerSurface: View {
-    let player: VLCPlayer
-    let comments: any CommentSource
-    var channel: Channel?
-    var bml: DataBroadcasting?
-    var startBML: () -> Void = {}
-    var retry: () -> Void
-    @Environment(AppSettings.self) private var settings
-    @State private var showsControls = true
-    @State private var showsRemote = false
-    @State private var hideTask: Task<Void, Never>?
-    @State private var scrub: Double?
-
-    var body: some View {
-        ZStack {
-            GeometryReader { geo in
-                // データ放送が映像の位置を決めているときは、その矩形に映像を収める
-                let r = bml?.state == .visible ? bml?.videoRect : nil
-                VLCSurface(view: player.view)
-                    .frame(width: geo.size.width * (r?.width ?? 1), height: geo.size.height * (r?.height ?? 1))
-                    .offset(x: geo.size.width * (r?.minX ?? 0), y: geo.size.height * (r?.minY ?? 0))
-                    .onChange(of: geo.size, initial: true) { _, size in bml?.resize(size) }
-            }
-            if let bml {
-                DataBroadcastingLayer(controller: bml)
-                    .opacity(bml.state == .visible ? 1 : 0)
-                    .allowsHitTesting(false)
-            }
-            CommentOverlay(session: comments)
-            status
-            if showsControls { controls.transition(.opacity) }
-        }
-        .contentShape(.rect)
-        .onTapGesture {
-            withAnimation(.easeOut(duration: 0.2)) { showsControls.toggle() }
-            scheduleHide()
-        }
-        .onAppear { scheduleHide() }
-        .sheet(isPresented: $showsRemote) { if let bml { RemoteControlSheet(controller: bml) } }
-    }
-
-    @ViewBuilder private var status: some View {
-        switch player.state {
-        case .loading, .idle:
-            VStack(spacing: 12) {
-                if let channel { ChannelLogo(channel: channel, height: 40) }
-                ProgressView().tint(.white)
-            }
-        case .failed(let m):
-            ContentUnavailableView {
-                Label("再生できません", systemImage: "exclamationmark.triangle")
-            } description: { Text(m) } actions: {
-                Button("再試行", action: retry).buttonStyle(.glass)
-            }
-        default:
-            EmptyView()
-        }
-    }
-
-    private var controls: some View {
-        ZStack {
-            Color.black.opacity(0.25).allowsHitTesting(false)
-            HStack(spacing: 36) {
-                if !player.isLive {
-                    Button { player.jump(by: -10); scheduleHide() } label: {
-                        Image(systemName: "gobackward.10").font(.title2).frame(width: 52, height: 52)
-                    }
-                    .accessibilityLabel("10 秒戻す")
-                }
-                Button { player.togglePause(); scheduleHide() } label: {
-                    Image(systemName: player.state == .paused ? "play.fill" : "pause.fill")
-                        .font(.largeTitle).frame(width: 72, height: 72)
-                }
-                .accessibilityLabel(player.state == .paused ? "再生" : "一時停止")
-                if !player.isLive {
-                    Button { player.jump(by: 30); scheduleHide() } label: {
-                        Image(systemName: "goforward.30").font(.title2).frame(width: 52, height: 52)
-                    }
-                    .accessibilityLabel("30 秒送る")
-                }
-            }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            VStack {
-                Spacer()
-                bottomBar
-            }
-        }
-        .foregroundStyle(.white)
-    }
-
-    private var bottomBar: some View {
-        HStack(spacing: 10) {
-            if !player.isLive && player.length > 0 {
-                HStack(spacing: 8) {
-                    Text(Format.clock(scrub ?? player.time)).monospacedDigit()
-                    Slider(value: Binding(get: { scrub ?? player.time }, set: { scrub = $0 }),
-                           in: 0...max(player.length, 1)) { editing in
-                        if !editing, let s = scrub { player.seek(to: s); scrub = nil }
-                        scheduleHide(paused: editing)
-                    }
-                    .accessibilityLabel("再生位置")
-                    Text(Format.clock(player.length)).monospacedDigit()
-                }
-                .font(.caption)
-                .padding(.horizontal, 14).padding(.vertical, 6)
-                .glassEffect(.regular, in: .capsule)
-            } else {
-                Spacer()
-            }
-            GlassEffectContainer {
-                HStack(spacing: 2) {
-                    iconButton(player.showsCaptions ? "captions.bubble.fill" : "captions.bubble",
-                               player.showsCaptions ? "字幕を隠す" : "字幕を表示") { player.showsCaptions.toggle() }
-                    iconButton(settings.showsComments ? "text.bubble.fill" : "text.bubble",
-                               settings.showsComments ? "コメントを隠す" : "コメントを表示") { settings.showsComments.toggle() }
-                    if player.audioTracks.count > 1 {
-                        Menu {
-                            ForEach(player.audioTracks.indices, id: \.self) { i in
-                                Button { player.selectAudio(i) } label: {
-                                    if i == player.selectedAudio { Label(player.audioTracks[i], systemImage: "checkmark") }
-                                    else { Text(player.audioTracks[i]) }
-                                }
-                            }
-                        } label: { Image(systemName: "waveform").frame(width: 36, height: 36) }
-                        .accessibilityLabel("音声")
-                    }
-                    if !player.isLive {
-                        Menu {
-                            Picker("再生速度", selection: Binding(get: { player.rate }, set: { player.rate = $0 })) {
-                                ForEach([0.75, 1, 1.25, 1.5, 2] as [Float], id: \.self) { r in
-                                    Text(r == 1 ? "標準" : "\(r.formatted())×").tag(r)
-                                }
-                            }
-                        } label: { Image(systemName: "gauge.with.dots.needle.67percent").frame(width: 36, height: 36) }
-                        .accessibilityLabel("再生速度")
-                    }
-                    if let bml, settings.dataBroadcastingEnabled, player.isLive {
-                        Button {
-                            if bml.state == .off { startBML() } else { bml.press("d") }
-                            scheduleHide()
-                        } label: {
-                            Group {
-                                if bml.state == .loading { ProgressView() } else { Text("d").font(.headline) }
-                            }
-                            .frame(width: 36, height: 36)
-                        }
-                        .accessibilityLabel("データ放送")
-                        if bml.state == .visible {
-                            iconButton("av.remote", "リモコン") { showsRemote = true }
-                        }
-                    }
-                    iconButton("pip.enter", "ピクチャ・イン・ピクチャ") { player.startPictureInPicture() }
-                }
-                .padding(.horizontal, 6)
-                .glassEffect(.regular, in: .capsule)
-            }
-        }
-        .padding(12)
-    }
-
-    private func iconButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
-        Button {
-            action()
-            scheduleHide()
-        } label: {
-            Image(systemName: symbol).frame(width: 36, height: 36)
-        }
-        .accessibilityLabel(label)
-    }
-
-    private func scheduleHide(paused: Bool = false) {
-        hideTask?.cancel()
-        guard !paused else { return }
-        hideTask = Task {
-            try? await Task.sleep(for: .seconds(4))
-            if !Task.isCancelled, player.state == .playing { withAnimation { showsControls = false } }
         }
     }
 }

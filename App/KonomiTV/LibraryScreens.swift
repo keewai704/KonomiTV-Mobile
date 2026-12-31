@@ -17,11 +17,11 @@ struct LibraryScreen: View {
                     }
                 }
                 NavigationLink(value: Route.mylist) {
-                    LabeledContent { Text("\(settings.mylist.count)") } label: { Label("マイリスト", systemImage: "star") }
+                    LabeledContent { Text("\(settings.synced.mylist.count)") } label: { Label("マイリスト", systemImage: "star") }
                 }
                 NavigationLink(value: Route.history) { Label("視聴履歴", systemImage: "clock.arrow.circlepath") }
             }
-            if !settings.history.isEmpty {
+            if !settings.synced.history.isEmpty {
                 Section {
                     ResumeShelf()
                         .listRowInsets(EdgeInsets())
@@ -43,12 +43,12 @@ private struct ResumeShelf: View {
         Shelf(title: "続きから再生", destination: .history) {
             ForEach(items) { p in
                 VideoCardButton(program: p)
-                    .containerRelativeFrame(.horizontal) { w, _ in w < 500 ? w * 0.56 : min(w * 0.3, 300) }
+                    .modifier(ShelfItem())
             }
         }
         .padding(.vertical, 8)
-        .task(id: settings.history.first?.videoID) {
-            let ids = Array(settings.history.prefix(10).map(\.videoID))
+        .task(id: settings.recentHistory.prefix(10).map(\.videoID)) {
+            let ids = settings.recentHistory.prefix(10).map(\.videoID)
             guard let r = try? await model.client?.videos(ids: ids) else { return }
             let byID = Dictionary(r.recordedPrograms.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             items = ids.compactMap { byID[$0] }
@@ -58,330 +58,162 @@ private struct ResumeShelf: View {
 
 // MARK: - マイリスト・視聴履歴
 
+/// マイリストの 1 件。シリーズと録画番組が混ざる。
+enum MyListEntry: Identifiable {
+    case video(RecordedProgram, MyListItem)
+    case series(Series, MyListItem)
+
+    var item: MyListItem {
+        switch self {
+        case .video(_, let i), .series(_, let i): i
+        }
+    }
+    var id: MyListItem { item }
+    /// シリーズは、いちばん新しい回の放送日時で並べる。
+    var date: Date {
+        switch self {
+        case .video(let p, _): p.startTime
+        case .series(let s, _): s.allEpisodes.map(\.startTime).max() ?? .distantPast
+        }
+    }
+
+    /// 渡した順に返す。削除された番組は飛ばす。
+    static func load(_ items: [MyListItem], client: APIClient) async -> [MyListEntry] {
+        let ids = items.filter { $0.type == .video }.map(\.id)
+        var videos: [Int: RecordedProgram] = [:]
+        for start in stride(from: 0, to: ids.count, by: 30) {
+            guard let r = try? await client.videos(ids: Array(ids[start..<min(start + 30, ids.count)])) else { continue }
+            for p in r.recordedPrograms { videos[p.id] = p }
+        }
+        let series = await withTaskGroup(of: Series?.self) { group in
+            for i in items where i.type == .series { group.addTask { try? await client.series(i.id) } }
+            var out: [Int: Series] = [:]
+            for await s in group { if let s { out[s.id] = s } }
+            return out
+        }
+        return items.compactMap { i in
+            switch i.type {
+            case .video: videos[i.id].map { .video($0, i) }
+            case .series: series[i.id].map { .series($0, i) }
+            }
+        }
+    }
+}
+
 struct MyListScreen: View {
+    enum Order: String, CaseIterable, Identifiable {
+        case addedDesc, addedAsc, recordedDesc, recordedAsc
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .addedDesc: "追加が新しい順"
+            case .addedAsc: "追加が古い順"
+            case .recordedDesc: "録画が新しい順"
+            case .recordedAsc: "録画が古い順"
+            }
+        }
+    }
+
+    @Environment(AppModel.self) private var model
     @Environment(AppSettings.self) private var settings
+    @AppStorage("mylist.order") private var order: Order = .addedDesc
+    @State private var entries: [MyListEntry]?
+
+    private struct Key: Hashable { var items: [MyListItem]; var version: Int }
 
     var body: some View {
-        IDVideoList(ids: settings.mylist.map(\.id), empty: "マイリストは空です",
-                    emptyDetail: "録画番組の「マイリスト」を押すと、ここに追加されます。", emptyImage: "star") { id in
-            settings.toggleMyList(id)
+        let items = settings.synced.mylist
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 160, maximum: 320), spacing: 14, alignment: .top)], spacing: 20) {
+                ForEach(sorted.filter { items.contains($0.item) }) { e in
+                    switch e {
+                    case .video(let p, _): VideoCardButton(program: p)
+                    case .series(let s, _): SeriesCard(series: s)
+                    }
+                }
+            }
+            .padding()
+        }
+        .overlay {
+            if items.isEmpty {
+                ContentUnavailableView("マイリストは空です", systemImage: "star",
+                                       description: Text("録画番組やシリーズを長押しして「マイリストに追加」を選ぶと、ここに並びます。"))
+            } else if entries == nil { ProgressView().controlSize(.large) }
         }
         .navigationTitle("マイリスト")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Picker("並び順", selection: $order) { ForEach(Order.allCases) { Text($0.label).tag($0) } }
+                } label: { Label("並び順", systemImage: "arrow.up.arrow.down") }
+            }
+        }
+        .task(id: Key(items: items, version: model.libraryVersion)) { await load(items) }
+        .refreshable { await load(settings.synced.mylist) }
+    }
+
+    private func load(_ items: [MyListItem]) async {
+        guard let c = model.client else { return }
+        let e = await MyListEntry.load(items, client: c)
+        if !Task.isCancelled { entries = e }
+    }
+
+    private var sorted: [MyListEntry] {
+        let e = entries ?? []
+        return switch order {
+        case .addedDesc: e.sorted { $0.item.createdAt > $1.item.createdAt }
+        case .addedAsc: e.sorted { $0.item.createdAt < $1.item.createdAt }
+        case .recordedDesc: e.sorted { $0.date > $1.date }
+        case .recordedAsc: e.sorted { $0.date < $1.date }
+        }
     }
 }
 
 struct HistoryScreen: View {
+    @Environment(AppModel.self) private var model
     @Environment(AppSettings.self) private var settings
+    @State private var programs: [Int: RecordedProgram] = [:]
+    @State private var loaded = false
     @State private var confirmsClear = false
 
     var body: some View {
-        IDVideoList(ids: settings.history.map(\.videoID), empty: "視聴履歴はありません",
-                    emptyDetail: "録画番組を再生すると、ここに表示されます。", emptyImage: "clock.arrow.circlepath") { id in
-            settings.history.removeAll { $0.videoID == id }
-        }
-        .navigationTitle("視聴履歴")
-        .toolbar {
-            if !settings.history.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("消去", systemImage: "trash") { confirmsClear = true }
-                }
-            }
-        }
-        .confirmationDialog("視聴履歴をすべて消去しますか？", isPresented: $confirmsClear, titleVisibility: .visible) {
-            Button("すべて消去", role: .destructive) { settings.history.removeAll() }
-        }
-    }
-}
-
-/// 番組 ID の並びを読み込んで表示する一覧 (マイリスト・視聴履歴)。
-private struct IDVideoList: View {
-    let ids: [Int]
-    let empty: String
-    let emptyDetail: String
-    let emptyImage: String
-    let remove: (Int) -> Void
-    @Environment(AppModel.self) private var model
-    @State private var programs: [Int: RecordedProgram] = [:]
-
-    var body: some View {
+        let ids = settings.recentHistory.map(\.videoID)
         List {
             ForEach(ids.compactMap { programs[$0] }) { p in
                 VideoCardButton(program: p, row: true)
-                    .swipeActions { Button("削除", systemImage: "trash", role: .destructive) { remove(p.id) } }
+                    .swipeActions {
+                        Button("履歴から削除", systemImage: "clock.badge.xmark", role: .destructive) {
+                            settings.synced.history.removeAll { $0.videoID == p.id }
+                        }
+                    }
             }
         }
         .listStyle(.plain)
         .overlay {
             if ids.isEmpty {
-                ContentUnavailableView(empty, systemImage: emptyImage, description: Text(emptyDetail))
+                ContentUnavailableView("視聴履歴はありません", systemImage: "clock.arrow.circlepath",
+                                       description: Text("録画番組を再生すると、ここに表示されます。"))
+            } else if !loaded { ProgressView().controlSize(.large) }
+        }
+        .navigationTitle("視聴履歴")
+        .toolbar {
+            if !ids.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) { Button("すべて消去", systemImage: "trash") { confirmsClear = true } }
             }
         }
+        .confirmationDialog("視聴履歴をすべて消去しますか？", isPresented: $confirmsClear, titleVisibility: .visible) {
+            Button("すべて消去", role: .destructive) { settings.synced.history.removeAll() }
+        } message: { Text("続きから再生する位置も消えます。") }
         .task(id: ids) {
             let missing = ids.filter { programs[$0] == nil }
-            guard !missing.isEmpty, let c = model.client else { return }
-            for chunk in stride(from: 0, to: missing.count, by: 50).map({ Array(missing[$0..<min($0 + 50, missing.count)]) }) {
-                guard let r = try? await c.videos(ids: chunk) else { continue }
-                for p in r.recordedPrograms { programs[p.id] = p }
-            }
-        }
-    }
-}
-
-// MARK: - キャプチャ
-
-struct CapturesScreen: View {
-    var program: CaptureProgram?
-    @Environment(AppModel.self) private var model
-    @State private var captures: [Capture] = []
-    @State private var cursor: String?
-    @State private var done = false
-    @State private var favoritesOnly = false
-    @State private var tag: CaptureTag?
-    @State private var tags: [CaptureTag] = []
-    @State private var query = ""
-    @State private var submitted = ""
-    @State private var shown: Capture?
-    @State private var error: String?
-
-    private var key: String { "\(favoritesOnly)-\(tag?.id ?? 0)-\(submitted)-\(program?.id ?? 0)" }
-
-    var body: some View {
-        ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 2)], spacing: 2) {
-                ForEach(captures) { c in
-                    Button { shown = c } label: {
-                        RemoteImage(url: model.client?.captureImageURL(c))
-                            .aspectRatio(16 / 9, contentMode: .fill)
-                            .clipped()
-                            .overlay(alignment: .topTrailing) {
-                                if c.isFavorite == true {
-                                    Image(systemName: "heart.fill").font(.caption).foregroundStyle(.white).padding(4)
-                                        .shadow(radius: 2)
-                                }
-                            }
-                    }
-                    .buttonStyle(.plain)
-                    .onAppear { if c.id == captures.last?.id { Task { await load() } } }
+            if let c = model.client {
+                for start in stride(from: 0, to: missing.count, by: 30) {
+                    guard let r = try? await c.videos(ids: Array(missing[start..<min(start + 30, missing.count)])) else { continue }
+                    for p in r.recordedPrograms { programs[p.id] = p }
                 }
             }
+            loaded = true
         }
-        .overlay {
-            if captures.isEmpty && done {
-                if let error { ContentUnavailableView("読み込めませんでした", systemImage: "exclamationmark.triangle", description: Text(error)) }
-                else { ContentUnavailableView("キャプチャはありません", systemImage: "camera.viewfinder") }
-            }
-        }
-        .navigationTitle(program?.title ?? "キャプチャ")
-        .searchable(text: $query, prompt: "字幕のテキストで検索")
-        .onSubmit(of: .search) { submitted = query }
-        .onChange(of: query) { _, q in if q.isEmpty { submitted = "" } }
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if program == nil {
-                    NavigationLink(value: Route.capturePrograms) { Label("放送回", systemImage: "rectangle.stack") }
-                }
-                Menu {
-                    Toggle("お気に入りのみ", systemImage: "heart", isOn: $favoritesOnly)
-                    Picker("タグ", selection: $tag) {
-                        Text("すべてのタグ").tag(CaptureTag?.none)
-                        ForEach(tags) { Text("\($0.name) (\($0.captureCount))").tag(CaptureTag?.some($0)) }
-                    }
-                } label: { Label("絞り込み", systemImage: "line.3.horizontal.decrease") }
-            }
-        }
-        .task(id: key) {
-            captures = []
-            cursor = nil
-            done = false
-            await load()
-            tags = (try? await model.client?.captureTags()) ?? tags
-        }
-        .refreshable {
-            captures = []; cursor = nil; done = false
-            await load()
-        }
-        .sheet(item: $shown) { c in
-            CaptureViewer(capture: c, tags: tags) { updated in
-                if let i = captures.firstIndex(where: { $0.id == c.id }) {
-                    if let updated { captures[i] = updated } else { captures.remove(at: i) }
-                }
-            }
-        }
-    }
-
-    private func load() async {
-        guard !done, let c = model.client else { return }
-        do {
-            let r = try await c.captures(favoritesOnly: favoritesOnly, cursor: cursor, tagID: tag?.id,
-                                         programID: program?.id, query: submitted)
-            captures += r.captures.filter { n in !captures.contains { $0.id == n.id } }
-            cursor = r.nextCursor
-            done = r.nextCursor == nil
-            error = nil
-        } catch is CancellationError {
-        } catch {
-            self.error = error.localizedDescription
-            done = true
-        }
-    }
-}
-
-struct CaptureProgramsScreen: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        Loader {
-            guard let c = model.client else { throw APIError.invalidServerURL }
-            return try await c.capturePrograms(limit: 100).programs
-        } content: { programs in
-            List(programs) { p in
-                NavigationLink(value: Route.captureProgram(p)) {
-                    HStack(spacing: 12) {
-                        if let cover = p.coverCapture {
-                            RemoteImage(url: model.client?.captureImageURL(cover))
-                                .frame(width: 96, height: 54).clipShape(.rect(cornerRadius: 8))
-                        }
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(p.title).font(.headline).lineLimit(2)
-                            Text([p.channel?.name, p.startTime.shortDateTime, p.captureCount.map { "\($0) 枚" }]
-                                .compactMap { $0 }.joined(separator: "・"))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
-            .overlay { if programs.isEmpty { ContentUnavailableView("放送回はありません", systemImage: "rectangle.stack") } }
-        }
-        .navigationTitle("放送回")
-    }
-}
-
-/// キャプチャを大きく表示し、お気に入り・タグ・共有・削除を行う。
-struct CaptureViewer: View {
-    let capture: Capture
-    let tags: [CaptureTag]
-    let onChange: (Capture?) -> Void
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    @State private var current: Capture
-    @State private var image: UIImage?
-    @State private var confirmsDelete = false
-    @State private var newTag = ""
-    @State private var addsTag = false
-
-    init(capture: Capture, tags: [CaptureTag], onChange: @escaping (Capture?) -> Void) {
-        self.capture = capture
-        self.tags = tags
-        self.onChange = onChange
-        _current = State(initialValue: capture)
-    }
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    RemoteImage(url: model.client?.captureImageURL(capture), contentMode: .fit)
-                        .aspectRatio(CGFloat(capture.imageWidth) / CGFloat(max(capture.imageHeight, 1)), contentMode: .fit)
-                        .clipShape(.rect(cornerRadius: 12))
-                    if let t = current.captionText, !t.isEmpty {
-                        Text(t).font(.callout)
-                    }
-                    LabeledContent("撮影日時", value: current.capturedAt.longDateTime)
-                    if let b = current.broadcastAt { LabeledContent("放送日時", value: b.longDateTime) }
-                    if !tags.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("タグ").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-                            FlowTags(tags: tags, selected: Set(current.tagIDs ?? [])) { tag, on in
-                                Task {
-                                    try? await model.client?.setTag(tag.id, on: [capture.id], on)
-                                    var ids = Set(current.tagIDs ?? [])
-                                    if on { ids.insert(tag.id) } else { ids.remove(tag.id) }
-                                    current.tagIDs = Array(ids)
-                                    onChange(current)
-                                }
-                            }
-                        }
-                    }
-                    Button("タグを作成…", systemImage: "tag") { addsTag = true }
-                }
-                .padding()
-            }
-            .navigationTitle("キャプチャ")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button(role: .close) { dismiss() } }
-                ToolbarItemGroup(placement: .bottomBar) {
-                    Button(current.isFavorite == true ? "お気に入りを外す" : "お気に入り",
-                           systemImage: current.isFavorite == true ? "heart.fill" : "heart") {
-                        let on = current.isFavorite != true
-                        Task {
-                            try? await model.client?.setFavorite([capture.id], on)
-                            current.isFavorite = on
-                            onChange(current)
-                        }
-                    }
-                    Spacer()
-                    if let image {
-                        ShareLink(item: Image(uiImage: image), preview: SharePreview("キャプチャ", image: Image(uiImage: image)))
-                    }
-                    Spacer()
-                    Button("削除", systemImage: "trash", role: .destructive) { confirmsDelete = true }
-                }
-            }
-            .confirmationDialog("このキャプチャを削除しますか？", isPresented: $confirmsDelete, titleVisibility: .visible) {
-                Button("削除", role: .destructive) {
-                    Task {
-                        try? await model.client?.deleteCaptures([capture.id])
-                        onChange(nil)
-                        dismiss()
-                    }
-                }
-            }
-            .alert("タグを作成", isPresented: $addsTag) {
-                TextField("タグの名前", text: $newTag)
-                Button("作成") {
-                    let name = newTag
-                    newTag = ""
-                    Task {
-                        if let t = try? await model.client?.createCaptureTag(name) {
-                            try? await model.client?.setTag(t.id, on: [capture.id], true)
-                            current.tagIDs = (current.tagIDs ?? []) + [t.id]
-                            onChange(current)
-                        }
-                    }
-                }
-                Button("キャンセル", role: .cancel) {}
-            }
-            .task {
-                if let url = model.client?.captureImageURL(capture) {
-                    image = await ImageLoader.shared.image(url, token: nil)
-                }
-            }
-        }
-    }
-}
-
-private struct FlowTags: View {
-    let tags: [CaptureTag]
-    let selected: Set<Int>
-    let toggle: (CaptureTag, Bool) -> Void
-
-    var body: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 6) {
-                ForEach(tags) { t in
-                    let on = selected.contains(t.id)
-                    Button { toggle(t, !on) } label: {
-                        Label(t.name, systemImage: on ? "checkmark" : "tag")
-                            .font(.subheadline)
-                            .padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(on ? AnyShapeStyle(.tint.opacity(0.2)) : AnyShapeStyle(.fill.tertiary), in: .capsule)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-        .scrollIndicators(.hidden)
     }
 }
 
@@ -392,40 +224,51 @@ struct SearchScreen: View {
     @State private var query = ""
     @State private var scope = 0
     @State private var videos: [RecordedProgram]?
+    @State private var videoTotal = 0
+    @State private var page = 1
     @State private var programs: [Program]?
     @State private var shown: Program?
     @State private var searching = false
+    @State private var error: String?
     @State private var condition = ProgramSearchCondition()
     @State private var editsCondition = false
-    @State private var channels: [Channel] = []
     @State private var savesCondition = false
+    @State private var channels: [Channel] = []
+    @AppStorage("search.recent") private var recentData = Data()
+
+    private var recents: [String] { (try? JSONDecoder().decode([String].self, from: recentData)) ?? [] }
+    /// キーワード以外に指定した条件があるか。
+    private var hasCondition: Bool {
+        var c = condition
+        c.keyword = ""
+        return c != ProgramSearchCondition()
+    }
 
     var body: some View {
         List {
             if scope == 0, let videos {
-                ForEach(videos) { VideoCardButton(program: $0, row: true) }
+                ForEach(videos) { v in
+                    VideoCardButton(program: v, row: true)
+                        .onAppear { if v.id == videos.last?.id, videos.count < videoTotal { Task { await more() } } }
+                }
             } else if scope == 1, let programs {
-                ForEach(programs) { p in
-                    Button { shown = p } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("\(p.startTime.monthDayWeekday) \(p.timeRange)").font(.caption).foregroundStyle(.secondary)
-                            Text(p.title).font(.headline)
-                            if !p.description.isEmpty {
-                                Text(p.description).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                            }
-                        }
+                ForEach(programs) { row($0) }
+            } else if query.isEmpty, !recents.isEmpty {
+                Section("最近の検索") {
+                    ForEach(recents, id: \.self) { r in
+                        Button { query = r; run() } label: { Label(r, systemImage: "clock.arrow.circlepath").foregroundStyle(Color.primary) }
+                            .swipeActions { Button("削除", systemImage: "trash", role: .destructive) { remember(recents.filter { $0 != r }) } }
                     }
-                    .buttonStyle(.plain)
                 }
             }
         }
         .listStyle(.plain)
         .overlay {
             if searching { ProgressView().controlSize(.large) }
-            else if query.isEmpty {
+            else if let error { ContentUnavailableView("検索できませんでした", systemImage: "exclamationmark.triangle", description: Text(error)) }
+            else if scope == 0 ? videos?.isEmpty == true : programs?.isEmpty == true { ContentUnavailableView.search(text: query) }
+            else if (scope == 0 ? videos == nil : programs == nil), recents.isEmpty || !query.isEmpty {
                 ContentUnavailableView("録画番組と番組表を検索", systemImage: "magnifyingglass")
-            } else if (scope == 0 ? videos?.isEmpty : programs?.isEmpty) == true {
-                ContentUnavailableView.search(text: query)
             }
         }
         .navigationTitle("検索")
@@ -434,60 +277,104 @@ struct SearchScreen: View {
             Text("録画番組").tag(0)
             Text("番組表").tag(1)
         }
-        .onSubmit(of: .search) { Task { await search() } }
-        .onChange(of: scope) { Task { await search() } }
+        .onSubmit(of: .search) { run() }
+        .onChange(of: scope) { run() }
+        .onChange(of: query) { _, q in if q.isEmpty { videos = nil; programs = nil; error = nil } }
         .toolbar {
-            if scope == 1 {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("検索の条件", systemImage: "line.3.horizontal.decrease") { editsCondition = true }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("番組検索の条件", systemImage: hasCondition ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease") {
+                    condition.keyword = query
+                    editsCondition = true
                 }
             }
         }
         .sheet(item: $shown) { p in
-            NavigationStack { ProgramDetailScreen(program: p) }.presentationDetents([.medium, .large])
+            NavigationStack { ProgramDetailScreen(program: p, channel: channels.first { $0.id == p.channelID }).withRoutes() }
+                .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $editsCondition) {
             NavigationStack {
                 Form {
-                    SearchConditionSections(condition: $condition, channels: channels)
-                    if model.isEDCB {
-                        Section {
-                            Button("この条件で自動予約を作成") { editsCondition = false; savesCondition = true }
+                    SearchConditionSections(condition: $condition, channels: channels, forReservation: false)
+                    Section {
+                        if model.isEDCB {
+                            Button("この条件で自動予約を作成…") { editsCondition = false; savesCondition = true }
+                                .disabled(condition.keyword.isEmpty)
                         }
+                        Button("条件をリセット", role: .destructive) { condition = ProgramSearchCondition() }
                     }
                 }
                 .navigationTitle("番組検索の条件")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button(role: .cancel) { editsCondition = false } }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("検索") {
-                            query = condition.keyword
                             editsCondition = false
-                            Task { await search() }
+                            query = condition.keyword
+                            if scope == 1 { run() } else { scope = 1 }
                         }
                         .buttonStyle(.glassProminent)
                     }
                 }
             }
-            .task { channels = (try? await model.client?.channels().all.map(\.channel)) ?? [] }
         }
         .sheet(isPresented: $savesCondition) {
-            NavigationStack { ConditionEditor(condition: nil, initial: condition) }
+            NavigationStack { ConditionEditor(condition: nil, initial: condition).withRoutes() }
         }
+        .task { channels = (try? await model.client?.channels().all.map(\.channel)) ?? [] }
+    }
+
+    private func row(_ p: Program) -> some View {
+        Button { shown = p } label: {
+            HStack(alignment: .top, spacing: 12) {
+                if let c = channels.first(where: { $0.id == p.channelID }) { ChannelLogo(channel: c, height: 30) }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text([channels.first { $0.id == p.channelID }?.name, "\(p.startTime.monthDayWeekday) \(p.timeRange)"].compactMap { $0 }.joined(separator: "・"))
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text(p.title).font(.headline)
+                    if !p.description.isEmpty { Text(p.description).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+                }
+                Spacer(minLength: 0)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func remember(_ list: [String]) { recentData = (try? JSONEncoder().encode(Array(list.prefix(10)))) ?? Data() }
+
+    private func run() {
+        guard !query.isEmpty || (scope == 1 && hasCondition) else { return }
+        if !query.isEmpty { remember([query] + recents.filter { $0 != query }) }
+        Task { await search() }
     }
 
     private func search() async {
-        guard let c = model.client, !query.isEmpty else { return }
+        guard let c = model.client else { return }
+        let q = query, s = scope
         searching = true
         defer { searching = false }
-        if scope == 0 {
-            videos = (try? await c.searchVideos(query))?.recordedPrograms ?? []
-        } else {
-            var cond = condition
-            cond.keyword = query
-            condition.keyword = query
-            programs = (try? await c.searchPrograms(cond))?.programs ?? []
-        }
+        do {
+            if s == 0 {
+                let r = try await c.searchVideos(q)
+                guard q == query, s == scope else { return }
+                (videos, videoTotal, page) = (r.recordedPrograms, r.total, 1)
+            } else {
+                condition.keyword = q
+                let r = try await c.searchPrograms(condition).programs
+                guard q == query, s == scope else { return }
+                programs = r
+            }
+            error = nil
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func more() async {
+        let q = query
+        guard let r = try? await model.client?.searchVideos(q, page: page + 1), q == query else { return }
+        page += 1
+        videos = (videos ?? []) + r.recordedPrograms.filter { p in videos?.contains { $0.id == p.id } != true }
     }
 }
 
@@ -514,6 +401,15 @@ struct OfflineScreen: View {
                             }
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            NavigationLink(value: Route.video(item.program)) { Label("番組の詳細", systemImage: "info.circle") }
+                            if item.state == .failed {
+                                Button("再試行", systemImage: "arrow.clockwise") { store.retry(item.id, client: model.client) }
+                            }
+                            Button(item.state == .done || item.state == .failed ? "削除" : "保存をキャンセル", systemImage: "trash", role: .destructive) {
+                                store.delete(item.id)
+                            }
+                        }
                         .swipeActions {
                             Button("削除", systemImage: "trash", role: .destructive) { store.delete(item.id) }
                             if item.state == .failed {
@@ -522,7 +418,7 @@ struct OfflineScreen: View {
                         }
                     }
                 } footer: {
-                    Text("使用中 \(Format.bytes(store.totalBytes))")
+                    Text("使用中 \(Format.bytes(store.totalBytes))。保存が終わるまで、アプリを開いたままにしてください。")
                 }
             }
         }
@@ -544,7 +440,7 @@ struct OfflineScreen: View {
                 Text("\(Int(item.progress * 100))%・\(Format.bytes(item.bytes))").font(.caption).foregroundStyle(.secondary)
             }
         case .done:
-            Text("\(item.quality)・\(Format.bytes(item.bytes))").font(.caption).foregroundStyle(.secondary)
+            Text("\(item.qualityLabel)・\(Format.bytes(item.bytes))").font(.caption).foregroundStyle(.secondary)
         case .failed:
             Label(item.error ?? "失敗しました", systemImage: "exclamationmark.triangle.fill")
                 .font(.caption).foregroundStyle(.orange)

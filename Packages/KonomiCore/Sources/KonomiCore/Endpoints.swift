@@ -51,13 +51,20 @@ public extension APIClient {
         url(username.map { "/users/\($0)/icon" } ?? "/users/me/icon")
     }
 
-    func clientSettings() async throws -> Data { try await send(request("GET", "/settings/client")) }
+    func clientSettings() async throws -> [String: JSONValue] { try await get("/settings/client") }
 
-    func putClientSettings(_ json: Data) async throws { try await send(request("PUT", "/settings/client", body: json)) }
+    func putClientSettings(_ settings: [String: JSONValue]) async throws { try await json("PUT", "/settings/client", settings) }
 
-    func serverSettings() async throws -> Data { try await send(request("GET", "/settings/server")) }
+    func serverSettings() async throws -> JSONValue { try await get("/settings/server") }
 
-    func putServerSettings(_ json: Data) async throws { try await send(request("PUT", "/settings/server", body: json)) }
+    func putServerSettings(_ settings: JSONValue) async throws { try await json("PUT", "/settings/server", settings) }
+
+    /// Twitter と Bluesky のアカウントを組にする (両方へ同時に投稿できる)。
+    func linkAccounts(twitterID: Int, blueskyID: Int) async throws {
+        try await json("POST", "/users/me/account-links", ["twitter_account_id": twitterID, "bluesky_account_id": blueskyID])
+    }
+
+    func unlinkAccounts(_ linkID: Int) async throws { try await call("DELETE", "/users/me/account-links/\(linkID)") }
 
     // MARK: テレビ
 
@@ -108,11 +115,8 @@ public extension APIClient {
 
     func videos(ids: [Int]) async throws -> RecordedPrograms {
         guard !ids.isEmpty else { return RecordedPrograms(total: 0, recordedPrograms: []) }
-        var c = URLComponents(url: url("/videos"), resolvingAgainstBaseURL: false)!
-        c.queryItems = [URLQueryItem(name: "order", value: "ids")] + ids.map { URLQueryItem(name: "ids", value: String($0)) }
-        var r = request("GET", "/videos")
-        r.url = c.url
-        return try decode(try await send(r))
+        return try await get("/videos", items: [URLQueryItem(name: "order", value: "ids")]
+            + ids.map { URLQueryItem(name: "ids", value: String($0)) })
     }
 
     func searchVideos(_ query: String, order: VideoOrder = .desc, page: Int = 1) async throws -> RecordedPrograms {
@@ -127,6 +131,11 @@ public extension APIClient {
 
     func regenerateThumbnail(_ id: Int) async throws { try await call("POST", "/videos/\(id)/thumbnail/regenerate") }
 
+    /// キャプチャを録画番組のサムネイルにする。
+    func setThumbnail(_ videoID: Int, captureID: Int) async throws {
+        try await json("PUT", "/videos/\(videoID)/thumbnail", ["capture_id": captureID])
+    }
+
     func videoJikkyo(_ id: Int) async throws -> JikkyoComments { try await get("/videos/\(id)/jikkyo") }
 
     func thumbnailURL(_ videoID: Int) -> URL { url("/videos/\(videoID)/thumbnail") }
@@ -135,8 +144,9 @@ public extension APIClient {
 
     func downloadURL(_ videoID: Int) -> URL { url("/videos/\(videoID)/download") }
 
+    /// 録画番組の HLS。`master` には主音声と副音声の両方が入る。
     func videoPlaylistURL(_ videoID: Int, quality: String, sessionID: String) -> URL {
-        url("/streams/video/\(videoID)/\(quality)/playlist", query: ["session_id": sessionID])
+        url("/streams/video/\(videoID)/\(quality)/playlist", query: ["session_id": sessionID, "type": "master"])
     }
 
     func keepVideoStreamAlive(_ videoID: Int, quality: String, sessionID: String) async throws {
@@ -147,9 +157,12 @@ public extension APIClient {
         url("/streams/video/\(videoID)/\(quality)/offline-stream")
     }
 
-    func series(page: Int = 1) async throws -> SeriesList { try await get("/series", query: ["page": String(page)]) }
-
-    func searchSeries(_ query: String) async throws -> SeriesList { try await get("/series/search", query: ["query": query]) }
+    /// `query` を渡すとタイトルで探す。
+    func seriesList(query: String = "", ascending: Bool = false, page: Int = 1) async throws -> SeriesList {
+        try await get(query.isEmpty ? "/series" : "/series/search", query: [
+            "query": query.isEmpty ? nil : query, "order": ascending ? "asc" : "desc", "page": String(page),
+        ])
+    }
 
     func series(_ id: Int) async throws -> Series { try await get("/series/\(id)") }
 
@@ -195,28 +208,47 @@ public extension APIClient {
 
     func recordSettingsPresets() async throws -> RecordSettingsPresets { try await get("/recording/presets") }
 
+    /// EDCB の既定のプリセット。読めなければアプリの既定値。
+    func defaultRecordSettings() async -> RecordSettings {
+        (try? await recordSettingsPresets().presets.first { $0.id == 0 })?.recordSettings ?? RecordSettings()
+    }
+
     // MARK: キャプチャ
 
-    func captures(favoritesOnly: Bool = false, cursor: String? = nil, limit: Int = 60, tagID: Int? = nil,
-                  programID: Int? = nil, query: String? = nil) async throws -> Captures {
-        try await get("/captures", query: [
-            "cursor": cursor, "limit": String(limit), "order": "CapturedAtDesc",
-            "is_favorite": favoritesOnly ? "true" : nil,
-            "tag_ids": tagID.map(String.init),
-            "capture_program_id": programID.map(String.init),
-            "query": (query?.isEmpty ?? true) ? nil : query,
+    /// `date` (yyyy-MM-dd) を渡すと、その日のキャプチャだけを読む。
+    func captures(_ q: CaptureQuery, cursor: String? = nil, date: String? = nil, limit: Int = 100) async throws -> Captures {
+        var items = q.items + [URLQueryItem(name: "order", value: q.order.rawValue), URLQueryItem(name: "limit", value: String(limit))]
+        if let cursor { items.append(URLQueryItem(name: "cursor", value: cursor)) }
+        if let date { items.append(URLQueryItem(name: "date", value: date)) }
+        return try await get("/captures", items: items)
+    }
+
+    func captureSections(_ q: CaptureQuery) async throws -> CaptureSections {
+        try await get("/captures/sections", items: q.items
+            + [URLQueryItem(name: "axis", value: q.order.usesBroadcastDate ? "BroadcastAt" : "CapturedAt")])
+    }
+
+    func captureChannels() async throws -> [CaptureChannel] { try await get("/captures/channels") }
+
+    func capture(_ id: Int) async throws -> CaptureDetail { try await get("/captures/\(id)") }
+
+    func capturePrograms(cursor: String? = nil, limit: Int = 60, query: String = "", hasRecording: Bool? = nil,
+                         ascending: Bool = false) async throws -> CapturePrograms {
+        try await get("/captures/programs", query: [
+            "cursor": cursor, "limit": String(limit), "query": query.isEmpty ? nil : query,
+            "has_recorded_program": hasRecording.map(String.init), "order": ascending ? "BroadcastAtAsc" : "BroadcastAtDesc",
         ])
     }
 
-    func capturePrograms(cursor: String? = nil, limit: Int = 30) async throws -> CapturePrograms {
-        try await get("/captures/programs", query: ["cursor": cursor, "limit": String(limit)])
-    }
+    func captureProgram(_ id: Int) async throws -> CaptureProgram { try await get("/captures/programs/\(id)") }
 
     func captureTags() async throws -> [CaptureTag] { try await get("/captures/tags") }
 
     func createCaptureTag(_ name: String) async throws -> CaptureTag {
         try decode(try await json("POST", "/captures/tags", ["name": name]))
     }
+
+    func renameCaptureTag(_ id: Int, _ name: String) async throws { try await json("PUT", "/captures/tags/\(id)", ["name": name]) }
 
     func deleteCaptureTag(_ id: Int) async throws { try await call("DELETE", "/captures/tags/\(id)") }
 
@@ -228,12 +260,16 @@ public extension APIClient {
         try await json(add ? "POST" : "DELETE", "/captures/tags/\(tagID)/items", ["capture_ids": ids])
     }
 
-    func deleteCaptures(_ ids: [Int]) async throws { try await json("DELETE", "/captures", ["capture_ids": ids]) }
+    @discardableResult
+    func deleteCaptures(_ ids: [Int]) async throws -> CaptureDeleteResult {
+        try decode(try await json("DELETE", "/captures", ["capture_ids": ids]))
+    }
 
     func captureImageURL(_ c: Capture) -> URL { url("/captures/\(c.id)/image", query: ["hash": c.fileHash]) }
 
-    func uploadCapture(_ jpeg: Data, filename: String) async throws {
-        let m = Self.multipart(fields: [:], files: [("image", filename, "image/jpeg", jpeg)])
+    func uploadCapture(_ image: Data, filename: String, mime: String = "image/jpeg", modifiedAt: Date? = nil) async throws {
+        let m = Self.multipart(fields: modifiedAt.map { ["file_modified_at": String($0.timeIntervalSince1970 * 1000)] } ?? [:],
+                               files: [("image", filename, mime, image)])
         try await send(request("POST", "/captures", body: m.body, contentType: m.contentType))
     }
 
@@ -263,31 +299,60 @@ public extension APIClient {
 
     func blueskyLogout(_ handle: String) async throws { try await call("DELETE", "/bluesky/accounts/\(handle)") }
 
-    func searchTweets(screenName: String, query: String) async throws -> TimelineTweetsResult {
-        try await get("/twitter/accounts/\(screenName)/search", query: ["query": query, "search_type": "Latest"])
+    func searchTweets(screenName: String, query: String, cursor: TimelineCursor? = nil) async throws -> TimelineTweetsResult {
+        try await get("/twitter/accounts/\(screenName)/search", query: [
+            "query": query, "search_type": "Latest", "cursor_id": cursor?.id, "cursor_type": cursor?.type,
+        ])
     }
 
-    func timeline(screenName: String) async throws -> TimelineTweetsResult {
-        try await get("/twitter/accounts/\(screenName)/timeline")
+    func timeline(screenName: String, cursor: TimelineCursor? = nil) async throws -> TimelineTweetsResult {
+        try await get("/twitter/accounts/\(screenName)/timeline", query: ["cursor_id": cursor?.id, "cursor_type": cursor?.type])
     }
 
-    func blueskySearch(handle: String, query: String) async throws -> TimelineTweetsResult {
-        try await get("/bluesky/accounts/\(handle)/search", query: ["query": query])
+    func blueskySearch(handle: String, query: String, cursor: TimelineCursor? = nil) async throws -> TimelineTweetsResult {
+        try await get("/bluesky/accounts/\(handle)/search", query: ["query": query, "cursor_id": cursor?.id])
     }
 
-    func blueskyTimeline(handle: String) async throws -> TimelineTweetsResult {
-        try await get("/bluesky/accounts/\(handle)/timeline")
+    func blueskyTimeline(handle: String, cursor: TimelineCursor? = nil) async throws -> TimelineTweetsResult {
+        try await get("/bluesky/accounts/\(handle)/timeline", query: ["cursor_id": cursor?.id])
     }
 
-    func postTweet(screenName: String, text: String, images: [Data]) async throws -> PostTweetResult {
-        let m = Self.multipart(fields: ["tweet": text],
+    /// サーバー側の Twitter のブラウザーを、パネルを開いている間だけ動かし続ける (10 秒ごとに呼ぶ)。
+    func twitterKeepAlive(_ screenName: String) async throws {
+        try await call("POST", "/twitter/accounts/\(screenName)/keep-alive")
+    }
+
+    func setTwitterAction(_ action: String, on tweetID: String, screenName: String, _ on: Bool) async throws -> SocialActionResult {
+        try decode(try await send(request(on ? "PUT" : "DELETE", "/twitter/accounts/\(screenName)/tweets/\(tweetID)/\(action)")))
+    }
+
+    func setBlueskyAction(_ action: String, on postID: String, handle: String, _ on: Bool) async throws -> SocialActionResult {
+        var r = request(on ? "PUT" : "DELETE", "/bluesky")
+        r.url = url(segments: ["bluesky", "accounts", handle, "posts", postID, action])
+        return try decode(try await send(r))
+    }
+
+    /// Twitter の動画は直接再生できないので、サーバーに中継してもらう。
+    func twitterVideoURL(_ original: String) -> URL { url("/twitter/video-proxy", query: ["url": original]) }
+
+    func postTweet(screenName: String, text: String, images: [Data], replyTo: String? = nil) async throws -> PostTweetResult {
+        var fields = ["tweet": text]
+        if let replyTo { fields["in_reply_to_status_id"] = replyTo }
+        let m = Self.multipart(fields: fields,
                                files: images.enumerated().map { ("images", "capture\($0.offset).jpg", "image/jpeg", $0.element) })
         return try decode(try await send(request("POST", "/twitter/accounts/\(screenName)/tweets", body: m.body,
                                                   contentType: m.contentType)))
     }
 
-    func postBluesky(handle: String, text: String, images: [Data]) async throws -> PostTweetResult {
-        let m = Self.multipart(fields: ["post": text],
+    func postBluesky(handle: String, text: String, images: [Data], replyTo: ReplyThread.State? = nil) async throws -> PostTweetResult {
+        var fields = ["post": text]
+        if let r = replyTo {
+            fields["reply_root_uri"] = r.rootURI
+            fields["reply_root_cid"] = r.rootCID
+            fields["reply_parent_uri"] = r.parentURI
+            fields["reply_parent_cid"] = r.parentCID
+        }
+        let m = Self.multipart(fields: fields,
                                files: images.enumerated().map { ("images", "capture\($0.offset).jpg", "image/jpeg", $0.element) })
         return try decode(try await send(request("POST", "/bluesky/accounts/\(handle)/posts", body: m.body,
                                                   contentType: m.contentType)))
@@ -306,6 +371,21 @@ public extension APIClient {
     func restartServer() async throws { try await call("POST", "/maintenance/restart") }
 
     func shutdownServer() async throws { try await call("POST", "/maintenance/shutdown") }
+}
 
-    func logURL(_ type: String) -> URL { url("/maintenance/logs/\(type)") }
+/// タイムラインや検索の続きの位置。
+public struct TimelineCursor: Sendable, Hashable {
+    public var id: String
+    /// Top / Bottom / Gap / ShowMore
+    public var type: String
+
+    public init(id: String, type: String) {
+        self.id = id
+        self.type = type
+    }
+
+    public init(_ c: TimelineTweetsResult.LoadMoreCursor) {
+        id = c.cursorID
+        type = c.cursorType == "Older" ? "Bottom" : c.cursorType
+    }
 }

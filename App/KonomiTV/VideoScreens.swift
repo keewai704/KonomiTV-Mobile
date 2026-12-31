@@ -10,27 +10,40 @@ struct VideosHomeScreen: View {
     private struct Home {
         var latest: [RecordedProgram]
         var resume: [RecordedProgram]
-        var mylist: [RecordedProgram]
+        var mylist: [MyListEntry]
+    }
+
+    private struct Key: Hashable {
+        var history: [Int]
+        var mylist: [MyListItem]
+        var version: Int
     }
 
     var body: some View {
-        Loader(id: settings.history.count + settings.mylist.count * 1000) {
+        let history = settings.recentHistory.prefix(15).map(\.videoID)
+        let mylist = Array(settings.synced.mylist.sorted { $0.createdAt > $1.createdAt }.prefix(15))
+        Loader(id: Key(history: history, mylist: mylist, version: model.libraryVersion)) {
             guard let c = model.client else { throw APIError.invalidServerURL }
             async let latest = c.videos(page: 1)
-            let resumeIDs = Array(settings.history.prefix(15).map(\.videoID))
-            let mylistIDs = Array(settings.mylist.prefix(15).map(\.id))
-            let byID = Dictionary(
-                ((try? await c.videos(ids: resumeIDs + mylistIDs))?.recordedPrograms ?? []).map { ($0.id, $0) },
-                uniquingKeysWith: { a, _ in a })
-            return Home(latest: (try await latest).recordedPrograms,
-                        resume: resumeIDs.compactMap { byID[$0] },
-                        mylist: mylistIDs.compactMap { byID[$0] })
+            async let entries = MyListEntry.load(mylist, client: c)
+            let byID = Dictionary(((try? await c.videos(ids: history))?.recordedPrograms ?? []).map { ($0.id, $0) },
+                                  uniquingKeysWith: { a, _ in a })
+            return Home(latest: try await latest.recordedPrograms, resume: history.compactMap { byID[$0] }, mylist: await entries)
         } content: { home in
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
-                    shelf("新着の録画番組", .videos, home.latest)
-                    if !home.resume.isEmpty { shelf("続きから再生", .history, home.resume) }
-                    if !home.mylist.isEmpty { shelf("マイリスト", .mylist, home.mylist) }
+                    if !home.resume.isEmpty { shelf("続きから再生", .history) { ForEach(home.resume) { card($0) } } }
+                    shelf("新着の録画番組", .videos) { ForEach(home.latest) { card($0) } }
+                    if !home.mylist.isEmpty {
+                        shelf("マイリスト", .mylist) {
+                            ForEach(home.mylist) { e in
+                                switch e {
+                                case .video(let p, _): card(p)
+                                case .series(let s, _): SeriesCard(series: s).modifier(ShelfItem())
+                                }
+                            }
+                        }
+                    }
                     if home.latest.isEmpty {
                         ContentUnavailableView("録画番組がありません", systemImage: "play.rectangle.on.rectangle")
                     }
@@ -42,20 +55,24 @@ struct VideosHomeScreen: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 NavigationLink(value: Route.seriesList) {
-                    Label("シリーズ", systemImage: "square.grid.2x2")
+                    Label("シリーズ", systemImage: "square.stack")
                 }
             }
         }
         .accountToolbar()
     }
 
-    private func shelf(_ title: String, _ route: Route, _ items: [RecordedProgram]) -> some View {
-        Shelf(title: title, destination: route) {
-            ForEach(items) { p in
-                VideoCardButton(program: p)
-                    .containerRelativeFrame(.horizontal) { w, _ in w < 500 ? w * 0.56 : min(w * 0.3, 300) }
-            }
-        }
+    private func card(_ p: RecordedProgram) -> some View { VideoCardButton(program: p).modifier(ShelfItem()) }
+
+    private func shelf<C: View>(_ title: String, _ route: Route, @ViewBuilder _ content: @escaping () -> C) -> some View {
+        Shelf(title: title, destination: route, content: content)
+    }
+}
+
+/// 横に並べるカードの幅。
+struct ShelfItem: ViewModifier {
+    func body(content: Content) -> some View {
+        content.containerRelativeFrame(.horizontal) { w, _ in w < 500 ? w * 0.56 : min(w * 0.3, 300) }
     }
 }
 
@@ -64,7 +81,7 @@ struct VideoCardButton: View {
     let program: RecordedProgram
     var row = false
     @Environment(AppModel.self) private var model
-    @Environment(AppSettings.self) private var settings
+    @State private var sheet: VideoSheet?
 
     var body: some View {
         Button {
@@ -73,16 +90,8 @@ struct VideoCardButton: View {
             if row { VideoRow(program: program) } else { VideoCard(program: program) }
         }
         .buttonStyle(.plain)
-        .contextMenu {
-            let inList = settings.isInMyList(program.id)
-            Button(inList ? "マイリストから削除" : "マイリストに追加", systemImage: inList ? "star.slash" : "star") {
-                settings.toggleMyList(program.id)
-            }
-            NavigationLink(value: Route.video(program)) { Label("番組の詳細", systemImage: "info.circle") }
-            if let s = program.seriesID {
-                NavigationLink(value: Route.series(s)) { Label("シリーズを表示", systemImage: "square.stack") }
-            }
-        }
+        .contextMenu { VideoMenuItems(program: program, sheet: $sheet) }
+        .videoSheets(program, sheet: $sheet)
     }
 }
 
@@ -136,7 +145,7 @@ struct VideoListScreen: View {
             }
         }
         .refreshable { await reload() }
-        .task(id: order) { await reload() }
+        .task(id: "\(order.rawValue)-\(model.libraryVersion)") { await reload() }
     }
 
     @ViewBuilder private var cells: some View {
@@ -213,85 +222,53 @@ struct VideoDetailScreen: View {
 /// 録画番組の題名・操作・説明。詳細画面とプレーヤーの下で使う。
 struct VideoInfoView: View {
     let program: RecordedProgram
+    /// プレーヤーではシリーズを別のタブに出す。
+    var inPlayer = false
     @Environment(AppModel.self) private var model
     @Environment(AppSettings.self) private var settings
     @Environment(\.dismiss) private var dismiss
-    @State private var tab = 0
-    @State private var showsFileInfo = false
-    @State private var confirmsDelete = false
-    @State private var message: String?
+    @State private var sheet: VideoSheet?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(program.title).font(.title3.bold())
-                Text([program.channel?.name, "\(program.startTime.longDateTime) 〜 \(program.endTime.hourMinute)"]
+                Text(program.title).font(.title3.bold()).textSelection(.enabled)
+                Text([program.channel?.name, "\(program.startTime.longDateTime) 〜 \(program.endTime.hourMinute) (\(Format.duration(program.duration)))"]
                     .compactMap { $0 }.joined(separator: "・"))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
             actions
-            Picker("表示", selection: $tab) {
-                Text("番組情報").tag(0)
-                if program.seriesID != nil { Text("シリーズ").tag(1) }
-            }
-            .pickerStyle(.segmented)
-            if tab == 0 {
-                ProgramDescription(description: program.description, detail: program.detail, genres: program.genres)
-            } else if let s = program.seriesID {
+            ProgramDescription(description: program.description, detail: program.detail, genres: program.genres)
+            if !inPlayer, let s = program.seriesID {
+                Text("シリーズ").font(.title3.bold()).padding(.top, 8)
                 SeriesEpisodes(id: s, current: program.id)
             }
         }
-        .sheet(isPresented: $showsFileInfo) { FileInfoSheet(program: program) }
-        .confirmationDialog("この録画番組をサーバーから削除しますか？", isPresented: $confirmsDelete, titleVisibility: .visible) {
-            Button("削除", role: .destructive) { run { try await $0.deleteVideo(program.id) }; dismiss() }
-        } message: {
-            Text("録画ファイルも削除され、元に戻せません。")
+        .videoSheets(program, sheet: $sheet) {
+            if inPlayer { model.playing = nil } else { dismiss() }
         }
-        .alert(message ?? "", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {}
     }
 
     private var actions: some View {
-        let inList = settings.isInMyList(program.id)
+        let inList = settings.isInMyList(.video, program.id)
+        let saved = OfflineVideoStore.shared.items.first { $0.id == program.id }
         return HStack(spacing: 8) {
-            ActionTile(title: "マイリスト", systemImage: inList ? "star.fill" : "star") { settings.toggleMyList(program.id) }
-            ActionTile(title: "オフライン", systemImage: "arrow.down.circle") {
-                OfflineVideoStore.shared.download(program, client: model.client, quality: settings.videoQualityWiFi)
-                message = "オフライン保存を始めました。"
+            ActionTile(title: "マイリスト", systemImage: inList ? "star.fill" : "star") { settings.toggleMyList(.video, program.id) }
+            switch saved?.state {
+            case .done: ActionTileLabel(title: "保存済み", systemImage: "checkmark.circle.fill")
+            case .waiting, .downloading: ActionTileLabel(title: "保存中 \(Int((saved?.progress ?? 0) * 100))%", systemImage: "arrow.down.circle.dotted")
+            case .failed, nil:
+                ActionTile(title: "オフライン", systemImage: "arrow.down.circle") { sheet = .offline }.disabled(program.isRecording)
             }
-            if let c = model.client {
-                ShareLink(item: c.downloadURL(program.id)) {
-                    ActionTileLabel(title: "ダウンロード", systemImage: "square.and.arrow.down")
-                }
-                .buttonStyle(.plain)
+            NavigationLink(value: Route.recordedCaptures(program.id, program.title)) {
+                ActionTileLabel(title: "キャプチャ", systemImage: "photo.on.rectangle")
             }
-            ActionTile(title: "ファイル情報", systemImage: "info.circle") { showsFileInfo = true }
-            Menu {
-                if model.isAdmin {
-                    Button("メタデータを再解析", systemImage: "arrow.clockwise") {
-                        run { try await $0.reanalyzeVideo(program.id) }
-                        message = "再解析を始めました。"
-                    }
-                    Button("サムネイルを再作成", systemImage: "photo") {
-                        run { try await $0.regenerateThumbnail(program.id) }
-                        message = "サムネイルの再作成を始めました。"
-                    }
-                    Button("録画ファイルを削除", systemImage: "trash", role: .destructive) { confirmsDelete = true }
-                }
-                if let s = program.seriesID {
-                    NavigationLink(value: Route.series(s)) { Label("シリーズを表示", systemImage: "square.stack") }
-                }
-            } label: {
+            .buttonStyle(.plain)
+            Menu { VideoMenuItems(program: program, sheet: $sheet, showsDetailLink: false) } label: {
                 ActionTileLabel(title: "その他", systemImage: "ellipsis")
             }
             .buttonStyle(.plain)
-        }
-    }
-
-    private func run(_ f: @escaping @Sendable (APIClient) async throws -> Void) {
-        guard let c = model.client else { return }
-        Task {
-            do { try await f(c) } catch { message = error.localizedDescription }
         }
     }
 }
@@ -405,48 +382,105 @@ struct SeriesListScreen: View {
     @Environment(AppModel.self) private var model
     @State private var query = ""
     @State private var submitted = ""
+    @State private var ascending = false
+    @State private var items: [Series] = []
+    @State private var total = 0
+    @State private var page = 0
+    @State private var loading = true
+    @State private var error: String?
 
     var body: some View {
-        Loader(id: submitted) {
-            guard let c = model.client else { throw APIError.invalidServerURL }
-            return submitted.isEmpty ? try await c.series() : try await c.searchSeries(submitted)
-        } content: { list in
-            List(list.seriesList) { s in
-                NavigationLink(value: Route.series(s.id)) {
-                    HStack(spacing: 12) {
-                        if let first = s.allEpisodes.first {
-                            VideoThumbnail(program: first, showsDuration: false).frame(width: 110)
-                        }
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(s.title).font(.headline).lineLimit(2)
-                            Text("\(s.allEpisodes.count) 話").font(.caption).foregroundStyle(.secondary)
-                        }
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 160, maximum: 320), spacing: 14, alignment: .top)], spacing: 20) {
+                ForEach(items) { s in
+                    SeriesCard(series: s).onAppear {
+                        if s.id == items.last?.id, items.count < total { Task { await load(page + 1) } }
                     }
                 }
             }
-            .overlay {
-                if list.seriesList.isEmpty { ContentUnavailableView("シリーズがありません", systemImage: "square.stack") }
+            .padding()
+        }
+        .overlay {
+            if items.isEmpty {
+                if loading { ProgressView().controlSize(.large) }
+                else if let error { ContentUnavailableView("読み込めませんでした", systemImage: "exclamationmark.triangle", description: Text(error)) }
+                else if !submitted.isEmpty { ContentUnavailableView.search(text: submitted) }
+                else { ContentUnavailableView("シリーズがありません", systemImage: "square.stack") }
             }
         }
         .navigationTitle("シリーズ")
+        .navigationSubtitle(total > 0 ? "\(Format.count(total)) シリーズ" : "")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Picker("並び順", selection: $ascending) {
+                        Text("更新が新しい順").tag(false)
+                        Text("更新が古い順").tag(true)
+                    }
+                } label: { Label("並び順", systemImage: "arrow.up.arrow.down") }
+            }
+        }
         .searchable(text: $query, prompt: "シリーズを検索")
         .onSubmit(of: .search) { submitted = query }
         .onChange(of: query) { _, q in if q.isEmpty { submitted = "" } }
+        .refreshable { await load(1) }
+        .task(id: "\(submitted)-\(ascending)") { items = []; await load(1) }
+    }
+
+    private func load(_ n: Int) async {
+        guard let c = model.client, !loading || n == 1 else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            let r = try await c.seriesList(query: submitted, ascending: ascending, page: n)
+            items = n == 1 ? r.seriesList : items + r.seriesList.filter { s in !items.contains { $0.id == s.id } }
+            total = r.total
+            page = n
+            error = nil
+        } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+    }
+}
+
+struct SeriesCard: View {
+    let series: Series
+    @Environment(AppSettings.self) private var settings
+
+    var body: some View {
+        let inList = settings.isInMyList(.series, series.id)
+        NavigationLink(value: Route.series(series.id)) {
+            VStack(alignment: .leading, spacing: 6) {
+                Group {
+                    if let first = series.allEpisodes.first { VideoThumbnail(program: first, showsDuration: false) }
+                    else { Color(.tertiarySystemFill).aspectRatio(16 / 9, contentMode: .fit).clipShape(.rect(cornerRadius: 12)) }
+                }
+                Text(series.title).font(.subheadline.weight(.semibold)).lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading)
+                Label("\(series.allEpisodes.count) 話", systemImage: "square.stack").font(.caption).foregroundStyle(.secondary)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button(inList ? "マイリストから削除" : "マイリストに追加", systemImage: inList ? "star.slash" : "star") {
+                settings.toggleMyList(.series, series.id)
+            }
+        }
     }
 }
 
 struct SeriesScreen: View {
     let id: Int
     @Environment(AppModel.self) private var model
+    @Environment(AppSettings.self) private var settings
 
     var body: some View {
-        Loader(id: id) {
+        let inList = settings.isInMyList(.series, id)
+        Loader(id: "\(id)-\(model.libraryVersion)") {
             guard let c = model.client else { throw APIError.invalidServerURL }
             return try await c.series(id)
         } content: { s in
             List {
-                if !s.description.isEmpty {
-                    Section { Text(s.description).font(.callout) }
+                if !s.description.isEmpty || !s.genres.isEmpty {
+                    Section { ProgramDescription(description: s.description, detail: [:], genres: s.genres) }
                 }
                 ForEach(s.broadcastPeriods, id: \.self) { period in
                     Section("\(period.channel.name)・\(period.startDate) 〜 \(period.endDate)") {
@@ -455,6 +489,13 @@ struct SeriesScreen: View {
                 }
             }
             .navigationTitle(s.title)
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(inList ? "マイリストから削除" : "マイリストに追加", systemImage: inList ? "star.fill" : "star") {
+                    settings.toggleMyList(.series, id)
+                }
+            }
         }
     }
 }

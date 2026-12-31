@@ -1,6 +1,7 @@
 import Foundation
 import KonomiCore
 import Observation
+import SwiftUI
 
 /// 接続先サーバー・ログイン状態・サーバーの情報をまとめて持つ。
 @Observable
@@ -19,6 +20,13 @@ final class AppModel {
     /// ピクチャ・イン・ピクチャの間はプレーヤーを隠し、アプリのほかの画面を使えるようにする。
     var playerMinimized = false
     let settings = AppSettings()
+    /// 画面の下に短く出す知らせ。
+    private(set) var toast: String?
+    @ObservationIgnored private var toastTask: Task<Void, Never>?
+    /// 録画番組を削除したときに増やし、一覧を読み直させる。
+    var libraryVersion = 0
+    /// 次に開く録画番組の再生を始める位置 (キャプチャの場面から再生するとき)。
+    @ObservationIgnored private var startPosition: Double?
 
     private static let serverKey = "serverURL"
 
@@ -34,6 +42,30 @@ final class AppModel {
     var isLoggedIn: Bool { user != nil }
     var isAdmin: Bool { user?.isAdmin ?? false }
     var isEDCB: Bool { version?.isEDCB ?? false }
+    /// 新しい版のサーバーが出ていれば、その版。
+    var serverUpdate: String? {
+        version.flatMap { v in v.latestVersion.flatMap { v.version.contains("-dev") || v.isAtLeast($0) ? nil : $0 } }
+    }
+
+    func show(_ message: String) {
+        withAnimation { toast = message }
+        toastTask?.cancel()
+        toastTask = Task {
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { withAnimation { toast = nil } }
+        }
+    }
+
+    /// 録画番組を `position` 秒の場面から再生する。
+    func play(_ video: RecordedProgram, at position: Double) {
+        startPosition = max(position, 0)
+        playing = .video(video)
+    }
+
+    func takeStartPosition() -> Double? {
+        defer { startPosition = nil }
+        return startPosition
+    }
 
     /// 入力された URL のサーバーにつなぎ、版を確かめてから保存する。
     func connect(to input: String) async throws {

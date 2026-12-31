@@ -1,6 +1,26 @@
 import KonomiCore
 import SwiftUI
 
+/// 一覧に出すチャンネルを、ピン留めと放送波ごとに分ける。
+func channelLists(_ channels: LiveChannels?, settings: ClientSettings) -> [(id: String, label: String, channels: [LiveChannel])] {
+    guard let channels else { return [] }
+    var out: [(id: String, label: String, channels: [LiveChannel])] = []
+    let byID = Dictionary(channels.all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+    let pinned = settings.synced.pinnedChannelIDs.compactMap { byID[$0] }
+    if !pinned.isEmpty { out.append((id: "pinned", label: "ピン留め", channels: pinned)) }
+    for t in channels.availableTypes {
+        var list = channels[t].filter(\.isDisplay)
+        if settings.sortsChannelsByJikkyoForce {
+            list = list.enumerated().sorted {
+                let (x, y) = ($0.element.channel.jikkyoForce ?? -1, $1.element.channel.jikkyoForce ?? -1)
+                return x != y ? x > y : $0.offset < $1.offset
+            }.map(\.element)
+        }
+        out.append((id: t.rawValue, label: t.label, channels: list))
+    }
+    return out
+}
+
 /// テレビ: 放送波ごとのチャンネル一覧と放送中の番組。
 struct TVScreen: View {
     @Environment(AppModel.self) private var model
@@ -8,48 +28,25 @@ struct TVScreen: View {
     @State private var channels: LiveChannels?
     @State private var error: String?
     @SceneStorage("tv.filter") private var filter = "pinned"
-    @State private var sortsByViewers = false
     @State private var reordering = false
 
-    private var filters: [(id: String, label: String)] {
-        var f: [(id: String, label: String)] = []
-        if !settings.pinnedChannelIDs.isEmpty { f.append((id: "pinned", label: "ピン留め")) }
-        f += (channels?.availableTypes ?? []).map { (id: $0.rawValue, label: $0.label) }
-        return f
-    }
-
-    private var current: String {
-        filters.contains { $0.id == filter } ? filter : (filters.first?.id ?? "GR")
-    }
-
-    private var rows: [LiveChannel] {
-        guard let channels else { return [] }
-        var list: [LiveChannel]
-        if current == "pinned" {
-            let all = Dictionary(channels.all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            list = settings.pinnedChannelIDs.compactMap { all[$0] }
-        } else {
-            list = ChannelType(rawValue: current).map { channels[$0].filter(\.isDisplay) } ?? []
-        }
-        if sortsByViewers { list.sort { $0.viewerCount > $1.viewerCount } }
-        return list
-    }
-
     var body: some View {
-        List {
-            if channels != nil {
-                Section {
-                    ForEach(rows) { ch in
-                        ChannelRow(channel: ch)
-                    }
-                } header: {
-                    FilterChips(items: filters, selection: Binding(get: { current }, set: { filter = $0 }))
-                        .textCase(nil)
-                        .listRowInsets(EdgeInsets())
-                }
+        let lists = channelLists(channels, settings: settings.synced)
+        let current = lists.contains { $0.id == filter } ? filter : lists.first?.id ?? ""
+        let rows = lists.first { $0.id == current }?.channels ?? []
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 12, alignment: .top)], spacing: 12) {
+                ForEach(rows) { ChannelRow(channel: $0) }
+            }
+            .padding(.horizontal)
+            .padding(.bottom)
+        }
+        .background(Color(.systemGroupedBackground))
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if lists.count > 1 {
+                FilterChips(items: lists.map { (id: $0.id, label: $0.label) }, selection: Binding(get: { current }, set: { filter = $0 }))
             }
         }
-        .listStyle(.insetGrouped)
         .overlay {
             if channels == nil {
                 if let error {
@@ -69,11 +66,12 @@ struct TVScreen: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Picker("並び順", selection: $sortsByViewers) {
+                    @Bindable var settings = settings
+                    Picker("並び順", selection: $settings.synced.sortsChannelsByJikkyoForce) {
                         Label("チャンネル順", systemImage: "number").tag(false)
-                        Label("視聴者数順", systemImage: "person.2").tag(true)
+                        Label("ニコニコ実況の勢い順", systemImage: "flame").tag(true)
                     }
-                    if current == "pinned" {
+                    if !settings.synced.pinnedChannelIDs.isEmpty {
                         Button("ピン留めを並び替え", systemImage: "arrow.up.arrow.down") { reordering = true }
                     }
                 } label: {
@@ -134,6 +132,68 @@ struct FilterChips: View {
     }
 }
 
+/// チャンネルと放送中の番組。一覧とプレーヤーのパネルで使う。
+struct ChannelRowContent: View {
+    let channel: LiveChannel
+    @Environment(AppSettings.self) private var settings
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            ChannelLogo(channel: channel.channel, height: 36)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text("\(channel.channel.numberLabel)  \(channel.channel.name)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if settings.synced.pinnedChannelIDs.contains(channel.id) {
+                        Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.tertiary).accessibilityLabel("ピン留め")
+                    }
+                    Spacer(minLength: 0)
+                    JikkyoForce(force: channel.channel.jikkyoForce)
+                    Label(Format.count(channel.viewerCount), systemImage: "eye")
+                        .labelStyle(CountLabelStyle())
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("視聴者 \(channel.viewerCount) 人")
+                }
+                Text(channel.programPresent?.title ?? "放送休止").font(.subheadline.weight(.semibold)).lineLimit(1)
+                if let p = channel.programPresent {
+                    HStack(spacing: 10) {
+                        Text(p.timeRange).font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
+                        ProgramProgress(program: p)
+                    }
+                }
+                if let n = channel.programFollowing {
+                    Text("次 \(n.startTime.hourMinute)  \(n.title)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+        }
+        .contentShape(.rect)
+    }
+}
+
+/// アイコンと数を詰めて並べる。
+struct CountLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 3) { configuration.icon; configuration.title }.font(.caption2.weight(.semibold).monospacedDigit()).fixedSize()
+    }
+}
+
+/// ニコニコ実況の勢い (1 分あたりのコメント数)。色の境目は WebUI と同じ。
+struct JikkyoForce: View {
+    let force: Int?
+
+    var body: some View {
+        if let force {
+            let color: Color = force >= 500 ? .purple : force >= 200 ? .red : force >= 100 ? .orange : .secondary
+            Label(Format.count(force), systemImage: "flame.fill")
+                .labelStyle(CountLabelStyle())
+                .foregroundStyle(color)
+                .accessibilityLabel("勢い 1 分あたり \(force) コメント")
+        }
+    }
+}
+
 struct ChannelRow: View {
     let channel: LiveChannel
     @Environment(AppModel.self) private var model
@@ -141,41 +201,16 @@ struct ChannelRow: View {
     @State private var shownProgram: Program?
 
     var body: some View {
-        let pinned = settings.pinnedChannelIDs.contains(channel.id)
+        let pinned = settings.synced.pinnedChannelIDs.contains(channel.id)
         Button {
             model.playing = .live(channel)
         } label: {
-            HStack(spacing: 14) {
-                ChannelLogo(channel: channel.channel, height: 40)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack {
-                        Text("\(channel.channel.numberLabel)  \(channel.channel.name)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Spacer()
-                        ViewerCount(count: channel.viewerCount)
-                    }
-                    Text(channel.programPresent?.title ?? "放送休止")
-                        .font(.headline)
-                        .lineLimit(1)
-                    if let p = channel.programPresent {
-                        HStack(spacing: 10) {
-                            Text(p.timeRange)
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                            ProgramProgress(program: p)
-                            if pinned {
-                                Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.tertiary)
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(.vertical, 2)
-            .contentShape(.rect)
+            ChannelRowContent(channel: channel)
+                .padding(14)
+                .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 18))
         }
         .buttonStyle(.plain)
+        .hoverEffect(.lift)
         .contextMenu {
             Button(pinned ? "ピン留めを外す" : "ピン留め", systemImage: pinned ? "pin.slash" : "pin") {
                 settings.togglePin(channel.id)
@@ -189,29 +224,10 @@ struct ChannelRow: View {
         } preview: {
             ProgramPreview(channel: channel)
         }
-        .swipeActions(edge: .trailing) {
-            Button(pinned ? "外す" : "ピン留め", systemImage: pinned ? "pin.slash" : "pin") {
-                settings.togglePin(channel.id)
-            }
-            .tint(.orange)
-        }
         .sheet(item: $shownProgram) { p in
-            NavigationStack { ProgramDetailScreen(program: p, channel: channel.channel) }
+            NavigationStack { ProgramDetailScreen(program: p, channel: channel.channel).withRoutes() }
                 .presentationDetents([.medium, .large])
         }
-    }
-}
-
-struct ViewerCount: View {
-    let count: Int
-
-    var body: some View {
-        let color: Color = count >= 200 ? .red : count >= 50 ? .orange : .secondary
-        Label(Format.count(count), systemImage: "bubble.left.and.bubble.right.fill")
-            .labelStyle(.titleAndIcon)
-            .font(.caption.weight(.semibold).monospacedDigit())
-            .foregroundStyle(color)
-            .accessibilityLabel("視聴者 \(count) 人")
     }
 }
 
@@ -250,7 +266,7 @@ struct PinnedOrderSheet: View {
         let byID = Dictionary(channels.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         NavigationStack {
             List {
-                ForEach(settings.pinnedChannelIDs, id: \.self) { id in
+                ForEach(settings.synced.pinnedChannelIDs, id: \.self) { id in
                     HStack(spacing: 12) {
                         if let ch = byID[id] {
                             ChannelLogo(channel: ch.channel, height: 28)
@@ -260,8 +276,8 @@ struct PinnedOrderSheet: View {
                         }
                     }
                 }
-                .onMove { settings.pinnedChannelIDs.move(fromOffsets: $0, toOffset: $1) }
-                .onDelete { settings.pinnedChannelIDs.remove(atOffsets: $0) }
+                .onMove { settings.synced.pinnedChannelIDs.move(fromOffsets: $0, toOffset: $1) }
+                .onDelete { settings.synced.pinnedChannelIDs.remove(atOffsets: $0) }
             }
             .environment(\.editMode, .constant(.active))
             .navigationTitle("ピン留めの並び替え")

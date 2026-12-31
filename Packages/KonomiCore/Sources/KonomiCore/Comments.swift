@@ -55,14 +55,21 @@ public struct LiveComment: Sendable, Equatable, Identifiable {
     public var date: Date
     public var style: CommentStyle
     public var isMine: Bool
+    /// 運営コメントは 3。わからないときは nil。
+    public var premium: Int?
+    /// 録画番組の再生位置 (秒)。ライブでは nil。
+    public var time: Double?
 
-    public init(id: Int, text: String, userID: String, date: Date, style: CommentStyle, isMine: Bool = false) {
+    public init(id: Int, text: String, userID: String, date: Date, style: CommentStyle, isMine: Bool = false,
+                premium: Int? = nil, time: Double? = nil) {
         self.id = id
         self.text = text
         self.userID = userID
         self.date = date
         self.style = style
         self.isMine = isMine
+        self.premium = premium
+        self.time = time
     }
 }
 
@@ -137,13 +144,31 @@ public enum JikkyoProtocol {
         let date = (c["date"] as? Double).map { Date(timeIntervalSince1970: $0) } ?? .now
         return .chat(LiveComment(id: c["no"] as? Int ?? 0, text: content, userID: c["user_id"] as? String ?? "",
                                  date: date, style: CommentStyle(mail: c["mail"] as? String),
-                                 isMine: (c["yourpost"] as? Int) == 1))
+                                 isMine: (c["yourpost"] as? Int) == 1,
+                                 premium: c["premium"] as? Int ?? (c["premium"] as? String).flatMap(Int.init)))
     }
 
-    /// ミュートの判定 (キーワードの部分一致とユーザー ID)。
-    public static func isMuted(_ c: LiveComment, keywords: [String], userIDs: Set<String>) -> Bool {
-        if userIDs.contains(c.userID) { return true }
-        let text = c.text.precomposedStringWithCompatibilityMapping.lowercased()
-        return keywords.contains { !$0.isEmpty && text.contains($0.precomposedStringWithCompatibilityMapping.lowercased()) }
+    /// 視聴セッションの error / disconnect のコードを読める文にする。
+    public static func message(forCode code: String) -> String {
+        switch code {
+        case "COMMENT_POST_NOT_ALLOWED": "コメントが許可されていません。"
+        case "INVALID_MESSAGE": "コメントの内容が無効です。"
+        case "CONNECT_ERROR": "コメントサーバーに接続できません。"
+        case "CONTENT_NOT_READY": "配信できない状態です。"
+        case "NO_THREAD_AVAILABLE": "コメントスレッドを取得できません。"
+        case "NO_ROOM_AVAILABLE": "コメント部屋を取得できません。"
+        case "NO_PERMISSION": "接続する権限がありません。"
+        case "NOT_ON_AIR": "放送中ではありません。"
+        case "BROADCAST_NOT_FOUND": "配信情報を取得できません。"
+        case "INTERNAL_SERVERERROR", "SERVICE_TEMPORARILY_UNAVAILABLE": "サーバーでエラーが発生しています。"
+        case "TAKEOVER": "番組から追い出されました。"
+        case "END_PROGRAM": "実況枠が終了またはリセットされました。"
+        case "PING_TIMEOUT": "接続の生存確認に失敗しました。"
+        case "TOO_MANY_CONNECTIONS": "同じユーザーからの接続数の上限を超えています。"
+        case "TOO_MANY_WATCHINGS": "同じユーザーが視聴できる番組数の上限を超えています。"
+        case "CROWDED": "番組が満席です。"
+        case "MAINTENANCE_IN": "メンテナンス中です。"
+        default: "エラーが発生しました。(\(code))"
+        }
     }
 }

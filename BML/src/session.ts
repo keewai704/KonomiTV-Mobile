@@ -16,7 +16,7 @@ import type { PageSize } from './bridge.ts'
 import { buildProgramPF } from './program.ts'
 import type { EITSection } from './program.ts'
 import { PSIArchivedDataParser, TSPacketWriter } from './psi.ts'
-import { NVRAM_PREFIX, seedReceiverInfo, STORAGE_PREFIX } from './storage.ts'
+import { NVRAM_PREFIX, restoreStorage, seedReceiverInfo, STORAGE_PREFIX } from './storage.ts'
 
 /** BML 用フォント (Web 版と同じ) */
 const ROUND_GOTHIC: BMLBrowserFontFace = {
@@ -42,6 +42,8 @@ export type BMLPageConfig = {
   internetAccess: boolean
   /** 受信機情報 (web-bml の NVRAM に書く base64 の値) */
   receiverInfo: { [name: string]: string }
+  /** 端末に保存した NVRAM */
+  storage?: { [key: string]: string }
   /** ページの CSS px での大きさ (省略時はウィンドウの大きさ) */
   pageSize?: PageSize
 }
@@ -122,6 +124,7 @@ export class DataBroadcastingSession {
     this.lastReportedDroppedChunks = 0
     this.setState('loading')
     try {
+      restoreStorage(this.config.storage ?? {}, (key, value) => this.bridge.storage(key, value))
       seedReceiverInfo(this.config.receiverInfo)
       this.createBrowser()
       this.applyScale()
