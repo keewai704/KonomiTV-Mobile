@@ -679,6 +679,7 @@ struct RankingScreen: View {
 
 struct RankingList: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
     /// 放送波かジャンルのどちらか一方で絞り込む。
     @State private var filter = "All"
     @State private var programs: [Program] = []
@@ -729,18 +730,20 @@ struct RankingList: View {
     }
 
     private func row(_ i: Int, _ p: Program) -> some View {
-        HStack(spacing: 12) {
+        let large = typeSize.isAccessibilitySize
+        let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
             Text("\(i + 1)")
                 .font(.title3.bold().monospacedDigit())
                 .foregroundStyle(i < 3 ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                 .frame(minWidth: 32)
             VStack(alignment: .leading, spacing: 2) {
-                Text(p.title).font(.headline).lineLimit(2)
+                Text(p.title).font(.headline).lineLimit(large ? 4 : 2)
                 Text([channels[p.channelID]?.name, "\(p.startTime.monthDayWeekday) \(p.timeRange)"].compactMap { $0 }.joined(separator: "・"))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Spacer(minLength: 0)
-            VStack(alignment: .trailing, spacing: 4) {
+            if !large { Spacer(minLength: 0) }
+            VStack(alignment: large ? .leading : .trailing, spacing: 4) {
                 if let n = counts[p.id]?.count { Text("\(Format.count(n)) 予約").font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(.red) }
                 if reserved.contains(p.id) { Label("予約済み", systemImage: "record.circle.fill").font(.caption2).foregroundStyle(.red) }
             }

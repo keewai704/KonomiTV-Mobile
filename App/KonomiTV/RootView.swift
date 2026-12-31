@@ -138,6 +138,7 @@ struct MainTabs: View {
         .overlay(alignment: .bottom) {
             ToastView().padding(.bottom, 56)
         }
+        .sheet(isPresented: $model.showsAccount) { AccountSheet() }
         .animation(.smooth(duration: 0.3), value: model.playing != nil)
         .animation(.smooth(duration: 0.3), value: model.playerMinimized)
         // 幅が狭くなって項目が消えたら、同じものを開ける「ビデオ」に移る

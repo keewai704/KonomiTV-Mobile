@@ -55,6 +55,9 @@ struct PlayerSurface: View {
             if s == .unavailable { session.show("この番組にはデータ放送がありません") }
             if s == .error { session.show("データ放送を表示できませんでした") }
         }
+        .onChange(of: bml.gaveUp) { _, on in
+            if on { session.show("データ放送を表示できませんでした。もう一度 d を押してください") }
+        }
         .task(id: session.video?.id) { await tiles.load(session.video, client: model.client) }
         .sheet(isPresented: $showsRemote) { RemoteControlSheet(controller: bml) }
         .sheet(isPresented: $showsCrop) { ScreenCropSheet() }
@@ -140,6 +143,8 @@ struct PlayerSurface: View {
         }
         .foregroundStyle(.white)
         .tint(.white)
+        // 映像に重ねるので文字は抑え、長押しで大きく出す
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
     }
 
     private var topBar: some View {
@@ -340,6 +345,7 @@ struct PlayerSurface: View {
         .buttonStyle(.plain)
         .shadow(radius: 3)
         .accessibilityLabel(label)
+        .accessibilityShowsLargeContentViewer { Label(label, systemImage: symbol) }
     }
 
     private func scheduleHide(paused: Bool = false) {

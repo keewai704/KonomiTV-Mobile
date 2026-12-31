@@ -74,16 +74,15 @@ struct ChannelLogo: View {
 
 // MARK: - アカウント
 
+/// シートは MainTabs から出す。ツールバーの中から出すと、背景を隠す指定がシートのボタンにまで効いてしまう。
 struct AccountButton: View {
     @Environment(AppModel.self) private var model
-    @State private var showsAccount = false
 
     var body: some View {
-        Button { showsAccount = true } label: {
+        Button { model.showsAccount = true } label: {
             UserAvatar(size: 32)
         }
         .accessibilityLabel("アカウントと設定")
-        .sheet(isPresented: $showsAccount) { AccountSheet() }
     }
 }
 
@@ -176,6 +175,7 @@ struct VideoThumbnail: View {
             .padding(.horizontal, 6).padding(.vertical, 2)
             .background(color, in: .capsule)
             .padding(6)
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
 }
 
@@ -192,7 +192,8 @@ struct VideoCard: View {
             Text(program.channelAndDate)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
         }
         .contentShape(.rect)
     }
@@ -200,19 +201,22 @@ struct VideoCard: View {
 
 struct VideoRow: View {
     let program: RecordedProgram
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        let large = typeSize.isAccessibilitySize
+        let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+        layout {
             VideoThumbnail(program: program)
-                .frame(width: 140)
+                .frame(width: large ? 240 : 140)
             VStack(alignment: .leading, spacing: 4) {
                 Text(program.title)
                     .font(.subheadline.weight(.semibold))
-                    .lineLimit(2)
+                    .lineLimit(large ? 4 : 2)
                 Text(program.channelAndDate)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(large ? 3 : 1)
                 if !program.description.isEmpty {
                     Text(program.description)
                         .font(.caption)

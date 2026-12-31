@@ -4,16 +4,19 @@ import SwiftUI
 /// キャプチャ・オフライン保存・マイリスト・視聴履歴への入り口。「ビデオ」の先頭に置く。
 struct LibraryLinks: View {
     private static let items: [(String, String, Route)] = [
+        ("録画番組", "play.rectangle", .videos), ("シリーズ", "square.stack", .seriesList),
         ("マイリスト", "star", .mylist), ("視聴履歴", "clock.arrow.circlepath", .history),
         ("オフライン保存", "arrow.down.circle", .offline), ("キャプチャ", "camera.viewfinder", .captures),
     ]
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 10) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 300 : sizeClass == .regular ? 200 : 150), spacing: 10)], spacing: 10) {
             ForEach(Self.items, id: \.0) { title, symbol, route in
                 NavigationLink(value: route) {
                     HStack(spacing: 10) {
-                        Image(systemName: symbol).foregroundStyle(.tint).frame(width: 24)
+                        Image(systemName: symbol).foregroundStyle(.tint).frame(minWidth: 24)
                         Text(title).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
                         Spacer(minLength: 0)
                     }

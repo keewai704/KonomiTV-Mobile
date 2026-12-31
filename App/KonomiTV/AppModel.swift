@@ -19,6 +19,8 @@ final class AppModel {
     }
     /// ピクチャ・イン・ピクチャの間はプレーヤーを隠し、アプリのほかの画面を使えるようにする。
     var playerMinimized = false
+    /// アカウントと設定のシート。
+    var showsAccount = false
     let settings = AppSettings()
     /// 画面の下に短く出す知らせ。
     private(set) var toast: String?

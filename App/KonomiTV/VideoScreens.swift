@@ -53,13 +53,6 @@ struct VideosHomeScreen: View {
             }
         }
         .navigationTitle("ビデオ")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink(value: Route.seriesList) {
-                    Label("シリーズ", systemImage: "square.stack")
-                }
-            }
-        }
         .accountToolbar()
     }
 
@@ -72,8 +65,11 @@ struct VideosHomeScreen: View {
 
 /// 横に並べるカードの幅。
 struct ShelfItem: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     func body(content: Content) -> some View {
-        content.containerRelativeFrame(.horizontal) { w, _ in w < 500 ? w * 0.56 : min(w * 0.3, 300) }
+        let large = typeSize.isAccessibilitySize
+        content.containerRelativeFrame(.horizontal) { w, _ in w < 500 ? w * (large ? 0.85 : 0.56) : min(w * (large ? 0.45 : 0.3), large ? 420 : 300) }
     }
 }
 
@@ -100,6 +96,7 @@ struct VideoCardButton: View {
 
 struct VideoListScreen: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage("videos.order") private var order: VideoOrder = .desc
     @AppStorage("videos.grid") private var grid = true
     @State private var query = ""
@@ -112,7 +109,8 @@ struct VideoListScreen: View {
     var body: some View {
         ScrollView {
             if grid {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 160, maximum: 320), spacing: 14, alignment: .top)],
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 300 : 160, maximum: typeSize.isAccessibilitySize ? 500 : 320),
+                                             spacing: 14, alignment: .top)],
                           spacing: 20) { cells }
                     .padding(.horizontal)
             } else {

@@ -25,11 +25,15 @@ struct TimetableScreen: View {
     @State private var laidOut = false
     @State private var showsSettings = false
 
-    private let hourColumn: CGFloat = 34
-    private let header: CGFloat = 52
+    /// 文字の大きさに合わせてマスも広げる。上限より大きい文字は、表の中だけ上限の大きさで出す。
+    @ScaledMetric(relativeTo: .caption) private var typeScale: CGFloat = 1
+    private static let largestType = DynamicTypeSize.accessibility2
+    private var cellScale: CGFloat { min(max(typeScale, 1), 1.8) }
+    private var hourColumn: CGFloat { 34 * min(cellScale, 1.5) }
+    private var header: CGFloat { 52 * min(cellScale, 1.5) }
     private var type: ChannelType? { ChannelType(rawValue: typeRaw) }
-    private var columnWidth: CGFloat { Self.columnWidth(settings.synced.timetableChannelWidth, regular: sizeClass == .regular) }
-    private var hourHeight: CGFloat { Self.hourHeight(settings.synced.timetableHourHeight, regular: sizeClass == .regular) }
+    private var columnWidth: CGFloat { Self.columnWidth(settings.synced.timetableChannelWidth, regular: sizeClass == .regular) * cellScale }
+    private var hourHeight: CGFloat { Self.hourHeight(settings.synced.timetableHourHeight, regular: sizeClass == .regular) * cellScale }
 
     static func columnWidth(_ o: SizeOption, regular: Bool) -> CGFloat {
         switch o {
@@ -70,7 +74,7 @@ struct TimetableScreen: View {
     var body: some View {
         Group {
             if let table {
-                grid(table)
+                grid(table).dynamicTypeSize(...Self.largestType)
             } else if let error {
                 ContentUnavailableView {
                     Label("番組表を読み込めませんでした", systemImage: "calendar.badge.exclamationmark")
@@ -366,6 +370,10 @@ extension ClientSettings {
 }
 
 extension GenreColor {
+    var swatch: Image {
+        Image(uiImage: UIImage(systemName: "circle.fill")!.withTintColor(UIColor(color), renderingMode: .alwaysOriginal))
+    }
+
     var color: Color {
         switch self {
         case .white: .gray
@@ -406,7 +414,7 @@ struct TimetableSettingsScreen: View {
                 ForEach(GenreTable.all.map(\.major), id: \.self) { major in
                     Picker(selection: Binding(get: { color(major) }, set: { set(major, $0) })) {
                         ForEach(GenreColor.allCases) { c in
-                            Label { Text(c.label) } icon: { Image(systemName: "circle.fill").foregroundStyle(c.color) }.tag(c)
+                            Label { Text(c.label) } icon: { c.swatch }.tag(c)
                         }
                     } label: {
                         Label { Text(major) } icon: { Image(systemName: "circle.fill").foregroundStyle(color(major).color) }

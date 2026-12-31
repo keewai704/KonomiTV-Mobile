@@ -68,8 +68,10 @@ struct PlayerPanel: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(tab == t ? .isSelected : [])
+                    .accessibilityShowsLargeContentViewer { Label(t.label, systemImage: t.symbol) }
                 }
             }
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
             Divider()
             Group {
                 switch tab {

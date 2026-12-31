@@ -127,6 +127,7 @@ struct FilterChips: View {
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 8)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         }
         .scrollIndicators(.hidden)
     }
@@ -136,16 +137,19 @@ struct FilterChips: View {
 struct ChannelRowContent: View {
     let channel: LiveChannel
     @Environment(AppSettings.self) private var settings
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        // 大きな文字では、横に並べると名前も時刻も切れるので縦に積む
+        let large = typeSize.isAccessibilitySize
+        let outer = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+        let time = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
+        outer {
             ChannelLogo(channel: channel.channel, height: 36)
             VStack(alignment: .leading, spacing: 4) {
+                if large { name }
                 HStack(spacing: 8) {
-                    Text("\(channel.channel.numberLabel)  \(channel.channel.name)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    if !large { name }
                     if settings.synced.pinnedChannelIDs.contains(channel.id) {
                         Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.tertiary).accessibilityLabel("ピン留め")
                     }
@@ -156,19 +160,27 @@ struct ChannelRowContent: View {
                         .foregroundStyle(.secondary)
                         .accessibilityLabel("視聴者 \(channel.viewerCount) 人")
                 }
-                Text(channel.programPresent?.title ?? "放送休止").font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(channel.programPresent?.title ?? "放送休止").font(.subheadline.weight(.semibold)).lineLimit(large ? 3 : 1)
                 if let p = channel.programPresent {
-                    HStack(spacing: 10) {
+                    time {
                         Text(p.timeRange).font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
                         ProgramProgress(program: p)
                     }
                 }
                 if let n = channel.programFollowing {
-                    Text("次 \(n.startTime.hourMinute)  \(n.title)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text("次 \(n.startTime.hourMinute)  \(n.title)").font(.caption).foregroundStyle(.secondary).lineLimit(large ? 2 : 1)
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(.rect)
+    }
+
+    private var name: some View {
+        Text("\(channel.channel.numberLabel)  \(channel.channel.name)")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
     }
 }
 

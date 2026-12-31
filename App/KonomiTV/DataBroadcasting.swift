@@ -17,6 +17,8 @@ final class DataBroadcasting: NSObject, WKScriptMessageHandler, WKNavigationDele
     @ObservationIgnored private(set) var webView: WKWebView?
     /// d ボタンを押してから画面が出るまで。
     private(set) var isOpening = false
+    /// 押し直しても画面が出なかった。
+    private(set) var gaveUp = false
     @ObservationIgnored private var opening: Task<Void, Never>?
     @ObservationIgnored private var size = CGSize.zero
     @ObservationIgnored private var handler: BMLSchemeHandler?
@@ -71,13 +73,14 @@ final class DataBroadcasting: NSObject, WKScriptMessageHandler, WKNavigationDele
     private func showWhenReady() {
         guard isOpening, opening == nil else { return }
         opening = Task { [weak self] in
-            for _ in 0..<12 {
+            for _ in 0..<24 {
                 try? await Task.sleep(for: .seconds(2.5))
                 guard let self, !Task.isCancelled, self.state != .visible else { break }
                 self.press("d")
             }
-            guard !Task.isCancelled else { return }
-            self?.finishOpening()
+            guard let self, !Task.isCancelled else { return }
+            self.gaveUp = self.state != .visible
+            self.finishOpening()
         }
     }
 
@@ -89,6 +92,7 @@ final class DataBroadcasting: NSObject, WKScriptMessageHandler, WKNavigationDele
 
     func stop() {
         finishOpening()
+        gaveUp = false
         webView?.evaluateJavaScript("window.KonomiBML && KonomiBML.stop()")
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "bml")
         webView = nil
@@ -321,13 +325,23 @@ struct RemoteControlSheet: View {
     private let colors: [(String, Color, String)] = [("blue", .blue, "青"), ("red", .red, "赤"), ("green", .green, "緑"), ("yellow", .yellow, "黄")]
 
     var body: some View {
+        // 横向きの iPhone のように低い画面では、はみ出した分をスクロールで見せる
+        ScrollView { keys.frame(maxWidth: .infinity) }
+            .scrollBounceBehavior(.basedOnSize)
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+            .presentationDetents([.height(470), .large])
+            .presentationDragIndicator(.visible)
+            .presentationBackgroundInteraction(.enabled)
+    }
+
+    private var keys: some View {
         VStack(spacing: 18) {
-            HStack(spacing: 12) {
-                key("d", Text("d").font(.title3.bold()), label: "データ")
-                key("back", Image(systemName: "arrow.uturn.backward"), label: "戻る")
-            }
             Grid(horizontalSpacing: 10, verticalSpacing: 10) {
-                GridRow { Color.clear.frame(width: 1, height: 1); key("up", Image(systemName: "chevron.up"), label: "上"); Color.clear.frame(width: 1, height: 1) }
+                GridRow {
+                    key("d", Text("d").font(.title3.bold()), label: "データ")
+                    key("up", Image(systemName: "chevron.up"), label: "上")
+                    key("back", Image(systemName: "arrow.uturn.backward"), label: "戻る")
+                }
                 GridRow {
                     key("left", Image(systemName: "chevron.left"), label: "左")
                     key("enter", Text("決定").font(.callout.bold()), label: "決定")
@@ -356,9 +370,8 @@ struct RemoteControlSheet: View {
             }
         }
         .buttonStyle(.glass)
-        .padding()
-        .presentationDetents([.medium])
-        .presentationBackgroundInteraction(.enabled)
+        .padding(.horizontal)
+        .padding(.vertical, 24)
     }
 
     private func key<L: View>(_ name: String, _ content: L, label: String) -> some View {
