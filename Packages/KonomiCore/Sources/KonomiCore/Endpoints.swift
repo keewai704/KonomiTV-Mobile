@@ -145,8 +145,9 @@ public extension APIClient {
     func downloadURL(_ videoID: Int) -> URL { url("/videos/\(videoID)/download") }
 
     /// 録画番組の HLS。`master` には主音声と副音声の両方が入る。
+    /// 副音声を別に読む master ではなく、両方の音声が入ったほうを使う。libVLC は master だと映像が出るまで 10 秒ほどかかる。
     func videoPlaylistURL(_ videoID: Int, quality: String, sessionID: String) -> URL {
-        url("/streams/video/\(videoID)/\(quality)/playlist", query: ["session_id": sessionID, "type": "master"])
+        url("/streams/video/\(videoID)/\(quality)/playlist", query: ["session_id": sessionID])
     }
 
     func keepVideoStreamAlive(_ videoID: Int, quality: String, sessionID: String) async throws {

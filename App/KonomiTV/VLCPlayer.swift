@@ -88,6 +88,9 @@ final class VLCPlayer {
         media.addOption(":avcodec-hw=any")
         media.addOption(":network-caching=\(buffer)")
         if live { media.addOption(":live-caching=\(buffer)") }
+        // 録画番組の HLS には PCR がなく、libVLC は音声の時刻で代用する。区切りの先頭では音声が映像より数秒先に並ぶので、
+        // その分だけ基準を遅らせないと、開いた直後とシークの後の映像が「遅れた」として捨てられ、黒いままになる
+        if !live { media.addOption(":ts-generated-pcr-offset=6000") }
         // 字幕は libaribcaption で描く
         media.addOption(":aribcaption-font=\(captions.isRounded ? "Hiragino Maru Gothic ProN" : "Hiragino Sans")")
         if !captions.background { media.addOption(":aribcaption-ignore-background") }
