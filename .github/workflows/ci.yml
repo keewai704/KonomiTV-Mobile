@@ -28,13 +28,13 @@ jobs:
 
   app:
     name: App (iOS Simulator)
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode
         run: |
-          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          sudo xcode-select -s /Applications/Xcode_27.1.app
           xcodebuild -version
       - name: Cache VLCKit
         uses: actions/cache@v4
@@ -50,8 +50,7 @@ jobs:
       - name: Build and test
         run: |
           set -o pipefail
-          DEST="platform=iOS Simulator,name=$(xcrun simctl list devices available | grep -oE 'iPhone 1[0-9] Pro' | sort -V | tail -1)"
-          echo "Destination: $DEST"
+          DEST="platform=iOS Simulator,name=iPhone Duo,OS=27.1"
           xcodebuild test -project KonomiTV.xcodeproj -scheme KonomiTV -destination "$DEST" \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee build.log | grep -E "error:|warning: .*(deprecated|unused)|Test run with|✘|BUILD|\*\*" || true
           grep -q "TEST SUCCEEDED" build.log
@@ -66,14 +65,14 @@ jobs:
   release:
     name: Unsigned IPA
     needs: [core, app]
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 60
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode
-        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+        run: sudo xcode-select -s /Applications/Xcode_27.1.app
       - name: Cache VLCKit
         uses: actions/cache@v4
         with:

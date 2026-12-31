@@ -28,7 +28,7 @@ xcodegen generate
 open KonomiTV.xcodeproj
 ```
 
-iOS 26 以降、Xcode 26 以降が必要です。
+ビルドには Xcode 27.1 以降が必要です (iPhone Duo に対応した SDK のため)。アプリは iOS 26 以降で動きます。
 
 コアのテストは Linux でも実行できます。
 
