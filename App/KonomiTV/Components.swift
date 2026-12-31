@@ -6,6 +6,8 @@ import SwiftUI
 /// 非同期に読む画面の共通の枠。読み込み中・失敗・再読み込みを受け持つ。
 struct Loader<T, Content: View>: View {
     var id: AnyHashable = 0
+    /// 読み込めなかったときも上に出すもの。
+    var header: AnyView?
     let load: () async throws -> T
     @ViewBuilder let content: (T) -> Content
 
@@ -18,13 +20,16 @@ struct Loader<T, Content: View>: View {
                 content(value)
                     .refreshable { await reload() }
             } else if let error {
-                ContentUnavailableView {
-                    Label("読み込めませんでした", systemImage: "exclamationmark.triangle")
-                } description: {
-                    Text(error)
-                } actions: {
-                    Button("再読み込み") { Task { await reload() } }
-                        .buttonStyle(.glass)
+                VStack(spacing: 0) {
+                    if let header { header.padding(.vertical) }
+                    ContentUnavailableView {
+                        Label("読み込めませんでした", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(error)
+                    } actions: {
+                        Button("再読み込み") { Task { await reload() } }
+                            .buttonStyle(.glass)
+                    }
                 }
             } else {
                 ProgressView().controlSize(.large).frame(maxWidth: .infinity, maxHeight: .infinity)

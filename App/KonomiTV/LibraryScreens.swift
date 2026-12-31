@@ -1,58 +1,30 @@
 import KonomiCore
 import SwiftUI
 
-/// ライブラリ (iPhone のタブ)。iPad ではサイドバーに各項目が並ぶ。
-struct LibraryScreen: View {
-    @Environment(AppModel.self) private var model
-    @Environment(AppSettings.self) private var settings
-    @State private var offline = OfflineVideoStore.shared
+/// キャプチャ・オフライン保存・マイリスト・視聴履歴への入り口。「ビデオ」の先頭に置く。
+struct LibraryLinks: View {
+    private static let items: [(String, String, Route)] = [
+        ("マイリスト", "star", .mylist), ("視聴履歴", "clock.arrow.circlepath", .history),
+        ("オフライン保存", "arrow.down.circle", .offline), ("キャプチャ", "camera.viewfinder", .captures),
+    ]
 
     var body: some View {
-        List {
-            Section {
-                NavigationLink(value: Route.captures) { Label("キャプチャ", systemImage: "camera.viewfinder") }
-                NavigationLink(value: Route.offline) {
-                    LabeledContent { Text("\(offline.items.count)") } label: {
-                        Label("オフライン保存", systemImage: "arrow.down.circle")
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 10) {
+            ForEach(Self.items, id: \.0) { title, symbol, route in
+                NavigationLink(value: route) {
+                    HStack(spacing: 10) {
+                        Image(systemName: symbol).foregroundStyle(.tint).frame(width: 24)
+                        Text(title).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                        Spacer(minLength: 0)
                     }
+                    .padding(.horizontal, 14).padding(.vertical, 12)
+                    .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 14))
+                    .contentShape(.rect)
                 }
-                NavigationLink(value: Route.mylist) {
-                    LabeledContent { Text("\(settings.synced.mylist.count)") } label: { Label("マイリスト", systemImage: "star") }
-                }
-                NavigationLink(value: Route.history) { Label("視聴履歴", systemImage: "clock.arrow.circlepath") }
-            }
-            if !settings.synced.history.isEmpty {
-                Section {
-                    ResumeShelf()
-                        .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color.clear)
-                }
+                .buttonStyle(.plain)
             }
         }
-        .navigationTitle("ライブラリ")
-        .accountToolbar()
-    }
-}
-
-private struct ResumeShelf: View {
-    @Environment(AppModel.self) private var model
-    @Environment(AppSettings.self) private var settings
-    @State private var items: [RecordedProgram] = []
-
-    var body: some View {
-        Shelf(title: "続きから再生", destination: .history) {
-            ForEach(items) { p in
-                VideoCardButton(program: p)
-                    .modifier(ShelfItem())
-            }
-        }
-        .padding(.vertical, 8)
-        .task(id: settings.recentHistory.prefix(10).map(\.videoID)) {
-            let ids = settings.recentHistory.prefix(10).map(\.videoID)
-            guard let r = try? await model.client?.videos(ids: ids) else { return }
-            let byID = Dictionary(r.recordedPrograms.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            items = ids.compactMap { byID[$0] }
-        }
+        .padding(.horizontal)
     }
 }
 
@@ -198,12 +170,14 @@ struct HistoryScreen: View {
         .navigationTitle("視聴履歴")
         .toolbar {
             if !ids.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) { Button("すべて消去", systemImage: "trash") { confirmsClear = true } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("すべて消去", systemImage: "trash") { confirmsClear = true }
+                        .confirmationDialog("視聴履歴をすべて消去しますか？", isPresented: $confirmsClear, titleVisibility: .visible) {
+                            Button("すべて消去", role: .destructive) { settings.synced.history.removeAll() }
+                        } message: { Text("続きから再生する位置も消えます。") }
+                }
             }
         }
-        .confirmationDialog("視聴履歴をすべて消去しますか？", isPresented: $confirmsClear, titleVisibility: .visible) {
-            Button("すべて消去", role: .destructive) { settings.synced.history.removeAll() }
-        } message: { Text("続きから再生する位置も消えます。") }
         .task(id: ids) {
             let missing = ids.filter { programs[$0] == nil }
             if let c = model.client {

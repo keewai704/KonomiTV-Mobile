@@ -319,10 +319,23 @@ struct CommentOverlay: View {
                              speed: settings.synced.commentSpeedRate, unlimited: settings.local.showsAllComments)
                 lanes.draw(in: &g, size: size, now: ctx.date, speed: settings.synced.commentSpeedRate)
             }
+            // 縦長の画面では、映像の高さに合わせて流す (文字の大きさも映像に対して決まる)
+            .modifier(VideoBounds())
         }
         .opacity(shows ? settings.local.commentOpacity : 0)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+/// 幅いっぱいに置いた 16:9 の映像より高くならないようにする。
+private struct VideoBounds: ViewModifier {
+    func body(content: Content) -> some View {
+        GeometryReader { geo in
+            content
+                .frame(width: geo.size.width, height: min(geo.size.height, geo.size.width * 9 / 16))
+                .position(x: geo.size.width / 2, y: geo.size.height / 2)
+        }
     }
 }
 

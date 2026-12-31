@@ -27,6 +27,8 @@ struct PlayerSurface: View {
                     .allowsHitTesting(false)
             }
             CommentOverlay(source: session.comments, lanes: session.lanes, running: player.state != .paused)
+                // 操作のボタンと文字を読めるように、出している間は薄くする
+                .opacity(showsControls ? 0.35 : 1)
             backdrop
             status
             // 隠している間も押せないだけで残し、画面の読み上げには出さない
@@ -289,7 +291,7 @@ struct PlayerSurface: View {
             if player.audioTracks.count > 1 {
                 Menu("音声: \(player.audioTracks[min(player.selectedAudio, player.audioTracks.count - 1)])", systemImage: "waveform") {
                     Picker("音声", selection: Binding(get: { player.selectedAudio }, set: { player.selectAudio($0) })) {
-                        ForEach(player.audioTracks.indices, id: \.self) { Text(player.audioTracks[$0]).tag($0) }
+                        ForEach(Array(player.audioTracks.enumerated()), id: \.offset) { Text($0.element).tag($0.offset) }
                     }
                 }
             }

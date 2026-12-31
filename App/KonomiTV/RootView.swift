@@ -82,12 +82,13 @@ struct RootView: View {
 }
 
 enum AppTab: String, Hashable {
-    case tv, videos, timetable, reservations, library, captures, offline, mylist, history, search
+    case tv, videos, timetable, reservations, captures, offline, mylist, history, search
 }
 
 struct MainTabs: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @SceneStorage("selectedTab") private var tab: AppTab = .tv
     @AppStorage("tabCustomization") private var customization: TabViewCustomization
 
@@ -102,22 +103,22 @@ struct MainTabs: View {
                 .customizationID("timetable")
             Tab("録画予約", systemImage: "record.circle", value: AppTab.reservations) { stack { ReservationsScreen() } }
                 .customizationID("reservations")
-            Tab("ライブラリ", systemImage: "books.vertical", value: AppTab.library) { stack { LibraryScreen() } }
-                .customizationID("library")
-                .defaultVisibility(.hidden, for: .sidebar)
 
-            TabSection("ライブラリ") {
-                Tab("キャプチャ", systemImage: "camera.viewfinder", value: AppTab.captures) { stack { CapturesScreen() } }
-                    .customizationID("captures")
-                Tab("オフライン保存", systemImage: "arrow.down.circle", value: AppTab.offline) { stack { OfflineScreen() } }
-                    .customizationID("offline")
-                Tab("マイリスト", systemImage: "star", value: AppTab.mylist) { stack { MyListScreen() } }
-                    .customizationID("mylist")
-                Tab("視聴履歴", systemImage: "clock.arrow.circlepath", value: AppTab.history) { stack { HistoryScreen() } }
-                    .customizationID("history")
+            // iPhone のタブバーは 5 つまで。ライブラリの各項目は「ビデオ」の先頭から開く
+            if showsSidebarItems {
+                TabSection("ライブラリ") {
+                    Tab("キャプチャ", systemImage: "camera.viewfinder", value: AppTab.captures) { stack { CapturesScreen() } }
+                        .customizationID("captures")
+                    Tab("オフライン保存", systemImage: "arrow.down.circle", value: AppTab.offline) { stack { OfflineScreen() } }
+                        .customizationID("offline")
+                    Tab("マイリスト", systemImage: "star", value: AppTab.mylist) { stack { MyListScreen() } }
+                        .customizationID("mylist")
+                    Tab("視聴履歴", systemImage: "clock.arrow.circlepath", value: AppTab.history) { stack { HistoryScreen() } }
+                        .customizationID("history")
+                }
+                .customizationID("librarySection")
+                .defaultVisibility(.hidden, for: .tabBar)
             }
-            .customizationID("librarySection")
-            .defaultVisibility(.hidden, for: .tabBar)
 
             Tab(value: AppTab.search, role: .search) { stack { SearchScreen() } }
         }
@@ -139,10 +140,16 @@ struct MainTabs: View {
         }
         .animation(.smooth(duration: 0.3), value: model.playing != nil)
         .animation(.smooth(duration: 0.3), value: model.playerMinimized)
+        // 幅が狭くなって項目が消えたら、同じものを開ける「ビデオ」に移る
+        .onChange(of: showsSidebarItems, initial: true) { _, shown in
+            if !shown, [.captures, .offline, .mylist, .history].contains(tab) { tab = .videos }
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await model.refresh() } }
         }
     }
+
+    private var showsSidebarItems: Bool { UIDevice.current.userInterfaceIdiom == .pad && sizeClass == .regular }
 
     private func stack<V: View>(@ViewBuilder _ content: () -> V) -> some View {
         NavigationStack { content().withRoutes() }

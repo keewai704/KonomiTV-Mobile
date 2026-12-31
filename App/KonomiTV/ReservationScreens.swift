@@ -182,7 +182,8 @@ struct ReservationDetailScreen: View {
                     Text(reservation.program.title).font(.title3.bold())
                 }
                 .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
+                // 行の角の丸みで文字の端が欠けないよう、左右を空ける
+                .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
             }
             Section {
                 NavigationLink(value: Route.program(reservation.program)) { Label("番組の詳細", systemImage: "info.circle") }
@@ -198,6 +199,12 @@ struct ReservationDetailScreen: View {
             }
             Section {
                 Button(reservation.isRecordingInProgress ? "録画を停止" : "予約を削除", role: .destructive) { confirmsDelete = true }
+                    .confirmationDialog(reservation.isRecordingInProgress ? "録画を停止しますか？" : "この予約を削除しますか？",
+                                        isPresented: $confirmsDelete, titleVisibility: .visible) {
+                        Button(reservation.isRecordingInProgress ? "録画を停止" : "予約を削除", role: .destructive) { Task { await delete() } }
+                    } message: {
+                        if reservation.isRecordingInProgress { Text("ここまでの録画ファイルは残りますが、残りの期間の録画は中断されます。") }
+                    }
                     .frame(maxWidth: .infinity)
             } footer: {
                 if let error { Text(error).foregroundStyle(.red) }
@@ -211,12 +218,6 @@ struct ReservationDetailScreen: View {
                     .buttonStyle(.glassProminent)
                     .disabled(settings == reservation.recordSettings || busy)
             }
-        }
-        .confirmationDialog(reservation.isRecordingInProgress ? "録画を停止しますか？" : "この予約を削除しますか？",
-                            isPresented: $confirmsDelete, titleVisibility: .visible) {
-            Button(reservation.isRecordingInProgress ? "録画を停止" : "予約を削除", role: .destructive) { Task { await delete() } }
-        } message: {
-            if reservation.isRecordingInProgress { Text("ここまでの録画ファイルは残りますが、残りの期間の録画は中断されます。") }
         }
         .task { presets = try? await model.client?.recordSettingsPresets() }
     }
@@ -412,6 +413,16 @@ struct ConditionEditor: View {
             if original != nil {
                 Section {
                     Button("条件を削除", role: .destructive) { confirmsDelete = true }.frame(maxWidth: .infinity)
+                        .confirmationDialog("この条件を削除しますか？", isPresented: $confirmsDelete, titleVisibility: .visible) {
+                            Button("削除", role: .destructive) {
+                                Task {
+                                    do {
+                                        if let id = original?.id { try await model.client?.deleteReservationCondition(id) }
+                                        dismiss()
+                                    } catch { self.error = error.localizedDescription }
+                                }
+                            }
+                        } message: { Text("この条件で入った予約も削除されます。") }
                 }
             }
             if let error { Section { Text(error).foregroundStyle(.red) } }
@@ -428,16 +439,6 @@ struct ConditionEditor: View {
                     .disabled(condition.keyword.isEmpty || busy)
             }
         }
-        .confirmationDialog("この条件を削除しますか？", isPresented: $confirmsDelete, titleVisibility: .visible) {
-            Button("削除", role: .destructive) {
-                Task {
-                    do {
-                        if let id = original?.id { try await model.client?.deleteReservationCondition(id) }
-                        dismiss()
-                    } catch { self.error = error.localizedDescription }
-                }
-            }
-        } message: { Text("この条件で入った予約も削除されます。") }
         .task {
             channels = (try? await model.client?.channels().all.map(\.channel)) ?? []
             presets = try? await model.client?.recordSettingsPresets()
@@ -692,8 +693,7 @@ struct RankingList: View {
 
     var body: some View {
         List {
-            ForEach(programs.indices, id: \.self) { i in
-                let p = programs[i]
+            ForEach(Array(programs.enumerated()), id: \.offset) { i, p in
                 Button { shown = p } label: { row(i, p) }
                     .buttonStyle(.plain)
                     .onAppear { if i == programs.count - 1, programs.count < total { Task { await load(page + 1) } } }

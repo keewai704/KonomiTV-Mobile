@@ -306,8 +306,10 @@ final class PlayerSession {
     }
 
     private func commentImage(height: CGFloat) -> UIImage? {
-        guard surfaceSize.height > 0 else { return nil }
-        let size = CGSize(width: surfaceSize.height * 16 / 9, height: surfaceSize.height)
+        // CommentOverlay と同じ高さで描く
+        let h = min(surfaceSize.height, surfaceSize.width * 9 / 16)
+        guard h > 0 else { return nil }
+        let size = CGSize(width: h * 16 / 9, height: h)
         let speed = settings?.synced.commentSpeedRate ?? 1
         let r = ImageRenderer(content: Canvas { [lanes] g, s in lanes.draw(in: &g, size: s, now: .now, speed: speed) }
             .frame(width: size.width, height: size.height))

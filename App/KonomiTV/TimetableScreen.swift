@@ -19,6 +19,8 @@ struct TimetableScreen: View {
     /// 見えている範囲を 1 マスの大きさで丸めたもの。この周りの番組だけを置く。
     @State private var window = Window()
     @State private var scrolledToNow = false
+    /// タブを離れたときの位置。戻ると先頭に戻ってしまうので、これで元に戻す。
+    @State private var leftAt: CGPoint?
     @State private var showsSettings = false
 
     private let hourColumn: CGFloat = 34
@@ -197,6 +199,13 @@ struct TimetableScreen: View {
             .frame(width: hourColumn + width, height: header + height, alignment: .topLeading)
         }
         .scrollPosition($position)
+        .onDisappear { leftAt = offset.point }
+        .onAppear {
+            guard let p = leftAt else { return }
+            leftAt = nil
+            // 配置が終わってから動かす
+            Task { position.scrollTo(point: p) }
+        }
         .onScrollGeometryChange(for: CGRect.self) { g in
             CGRect(x: max(0, g.contentOffset.x + g.contentInsets.leading), y: max(0, g.contentOffset.y + g.contentInsets.top),
                    width: g.containerSize.width, height: g.containerSize.height)
@@ -373,9 +382,11 @@ struct TimetableSettingsScreen: View {
             }
             Section {
                 Toggle("ショッピング番組を目立たなくする", isOn: $s.synced.timetableDimsShopping)
-                Toggle("ポインターを重ねた番組を広げる", isOn: $s.synced.timetableHoverExpand)
+                if UIDevice.current.userInterfaceIdiom == .pad {
+                    Toggle("ポインターを重ねた番組を広げる", isOn: $s.synced.timetableHoverExpand)
+                }
             } footer: {
-                Text("トラックパッドやマウスをつないでいるとき、短い番組の説明も読めるように広げます。")
+                if UIDevice.current.userInterfaceIdiom == .pad { Text("トラックパッドやマウスをつないでいるとき、短い番組の説明も読めるように広げます。") }
             }
             Section("ジャンルの色") {
                 ForEach(GenreTable.all.map(\.major), id: \.self) { major in

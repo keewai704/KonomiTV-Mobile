@@ -132,6 +132,17 @@ struct AccountInfoScreen: View {
             Section {
                 Button("ログアウト") { model.logout(); dismiss() }
                 Button("アカウントを削除", role: .destructive) { confirmsDelete = true }
+                    .confirmationDialog("アカウントを削除しますか？", isPresented: $confirmsDelete, titleVisibility: .visible) {
+                        Button("削除", role: .destructive) {
+                            Task {
+                                do {
+                                    try await model.client?.deleteMe()
+                                    model.logout()
+                                    dismiss()
+                                } catch { message = error.localizedDescription }
+                            }
+                        }
+                    } message: { Text("設定やマイリストもサーバーから削除されます。") }
             }
         }
         .navigationTitle("アカウント情報")
@@ -149,17 +160,6 @@ struct AccountInfoScreen: View {
                 } catch { message = error.localizedDescription }
             }
         }
-        .confirmationDialog("アカウントを削除しますか？", isPresented: $confirmsDelete, titleVisibility: .visible) {
-            Button("削除", role: .destructive) {
-                Task {
-                    do {
-                        try await model.client?.deleteMe()
-                        model.logout()
-                        dismiss()
-                    } catch { message = error.localizedDescription }
-                }
-            }
-        } message: { Text("設定やマイリストもサーバーから削除されます。") }
     }
 
     private func save() async {
@@ -192,12 +192,12 @@ struct ServerInfoScreen: View {
             }
             Section {
                 Button("別のサーバーに接続", role: .destructive) { confirmsForget = true }
+                    .confirmationDialog("このサーバーから切断しますか？", isPresented: $confirmsForget, titleVisibility: .visible) {
+                        Button("切断", role: .destructive) { model.forgetServer() }
+                    }
             }
         }
         .navigationTitle("サーバー")
-        .confirmationDialog("このサーバーから切断しますか？", isPresented: $confirmsForget, titleVisibility: .visible) {
-            Button("切断", role: .destructive) { model.forgetServer() }
-        }
     }
 }
 
@@ -304,6 +304,9 @@ struct GeneralSettingsScreen: View {
                 if let exported { ShareLink("設定を書き出す", item: exported) }
                 Button("設定を読み込む…", systemImage: "square.and.arrow.down") { imports = true }
                 Button("設定を初期状態に戻す…", systemImage: "arrow.counterclockwise", role: .destructive) { confirmsReset = true }
+                    .confirmationDialog("設定を初期状態に戻しますか？", isPresented: $confirmsReset, titleVisibility: .visible) {
+                        Button("初期状態に戻す", role: .destructive) { settings.reset(); model.show("設定を初期状態に戻しました。") }
+                    } message: { Text("マイリストと視聴履歴も消えます。同期がオンのときは、ほかの端末にも反映されます。元に戻せません。") }
             } footer: { Text("WebUI で書き出した設定ファイル (KonomiTV-Settings.json) も読み込めます。") }
         }
         .navigationTitle("全般")
@@ -320,9 +323,6 @@ struct GeneralSettingsScreen: View {
             Button("マイリストと視聴履歴も読み込む", role: .destructive) { load(data, keepsLibrary: false) }
             Button("設定だけを読み込む", role: .destructive) { load(data, keepsLibrary: true) }
         } message: { _ in Text("いまの設定は上書きされます。同期がオンのときは、ほかの端末にも反映されます。") }
-        .confirmationDialog("設定を初期状態に戻しますか？", isPresented: $confirmsReset, titleVisibility: .visible) {
-            Button("初期状態に戻す", role: .destructive) { settings.reset(); model.show("設定を初期状態に戻しました。") }
-        } message: { Text("マイリストと視聴履歴も消えます。同期がオンのときは、ほかの端末にも反映されます。元に戻せません。") }
     }
 
     private func writeExport() -> URL? {
@@ -516,12 +516,12 @@ struct DataBroadcastingSettingsScreen: View {
             } header: { Text("お住まいの地域") } footer: { Text("地域のニュースや天気予報の表示に使います。") }
             Section {
                 Button("保存データをリセット…", role: .destructive) { confirmsReset = true }
+                    .confirmationDialog("データ放送の保存データをリセットしますか？", isPresented: $confirmsReset, titleVisibility: .visible) {
+                        Button("リセット", role: .destructive) { DataBroadcasting.clearStorage(); model.show("保存データをリセットしました。") }
+                    } message: { Text("元に戻せません。") }
             } footer: { Text("ミニゲームの得点やスタンプの数、データ放送の中の設定などを消します。") }
         }
         .navigationTitle("データ放送")
-        .confirmationDialog("データ放送の保存データをリセットしますか？", isPresented: $confirmsReset, titleVisibility: .visible) {
-            Button("リセット", role: .destructive) { DataBroadcasting.clearStorage(); model.show("保存データをリセットしました。") }
-        } message: { Text("元に戻せません。") }
     }
 }
 
@@ -535,7 +535,7 @@ struct CaptureSettingsScreen: View {
                 OptionPicker("保存先", $s.synced.captureSaveMode)
                 OptionPicker("字幕の表示中", $s.synced.captureCaptionMode)
                 Toggle("クリップボードにもコピー", isOn: $s.local.copiesCaptures)
-            } footer: { Text("サーバーに保存したキャプチャは、ライブラリの「キャプチャ」に番組ごとにまとまります。") }
+            } footer: { Text("サーバーに保存したキャプチャは、「ビデオ」の「キャプチャ」に番組ごとにまとまります。") }
             Section {
                 TextField("Capture_%date%-%time%", text: $s.synced.captureFilenamePattern)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()

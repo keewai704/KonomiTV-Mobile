@@ -1,6 +1,7 @@
 name: KonomiTV
 
 options:
+  developmentLanguage: ja
   bundleIdPrefix: io.github.keewai704
   createIntermediateGroups: true
   deploymentTarget:
@@ -45,6 +46,9 @@ targets:
       path: App/KonomiTV/Info.plist
       properties:
         CFBundleDisplayName: KonomiTV
+        # 検索タブなど、OS が付ける文字も日本語にする
+        CFBundleDevelopmentRegion: ja
+        CFBundleLocalizations: [ja]
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}

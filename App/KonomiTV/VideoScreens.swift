@@ -22,7 +22,7 @@ struct VideosHomeScreen: View {
     var body: some View {
         let history = settings.recentHistory.prefix(15).map(\.videoID)
         let mylist = Array(settings.synced.mylist.sorted { $0.createdAt > $1.createdAt }.prefix(15))
-        Loader(id: Key(history: history, mylist: mylist, version: model.libraryVersion)) {
+        Loader(id: Key(history: history, mylist: mylist, version: model.libraryVersion), header: AnyView(LibraryLinks())) {
             guard let c = model.client else { throw APIError.invalidServerURL }
             async let latest = c.videos(page: 1)
             async let entries = MyListEntry.load(mylist, client: c)
@@ -32,6 +32,7 @@ struct VideosHomeScreen: View {
         } content: { home in
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
+                    LibraryLinks()
                     if !home.resume.isEmpty { shelf("続きから再生", .history) { ForEach(home.resume) { card($0) } } }
                     shelf("新着の録画番組", .videos) { ForEach(home.latest) { card($0) } }
                     if !home.mylist.isEmpty {

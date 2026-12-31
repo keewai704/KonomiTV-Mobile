@@ -158,15 +158,21 @@ final class VLCPlayer {
     }
 
     private func updateTracks() {
-        audioTracks = player.audioTracks.enumerated().map { i, t in
-            t.trackName.isEmpty ? (i == 0 ? "主音声" : "副音声") : t.trackName
-        }
-        selectedAudio = player.audioTracks.firstIndex { $0.isSelected } ?? 0
+        let audio = player.audioTracks
+        audioTracks = audio.enumerated().map { i, t in Self.audioLabel(t.trackName, index: i) }
+        selectedAudio = audio.firstIndex { $0.isSelected } ?? 0
         let count = player.textTracks.count
         guard hasCaptions != (count > 0) || hasSuperimpose != (count > 1) else { return }
         hasCaptions = count > 0
         hasSuperimpose = count > 1
         applyCaptions()
+    }
+
+    /// libVLC の「Track 0」や「audio 主音声 - [Japanese]」を、テレビの呼び方に直す。
+    private static func audioLabel(_ name: String, index: Int) -> String {
+        for known in ["主音声", "副音声"] where name.contains(known) { return known }
+        guard name.isEmpty || name.hasPrefix("Track") || name.hasPrefix("audio") else { return name }
+        return switch index { case 0: "主音声"; case 1: "副音声"; default: "音声 \(index + 1)" }
     }
 
     private func timeChanged(_ ms: Double) {
