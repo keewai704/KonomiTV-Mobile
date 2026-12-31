@@ -5,7 +5,7 @@ import WebKit
 
 /// データ放送 (web-bml を WKWebView で動かす)。ページとの橋渡しと状態を持つ。
 @Observable
-final class DataBroadcasting: NSObject, WKScriptMessageHandler {
+final class DataBroadcasting: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     enum State: String { case off, loading, ready, visible, invisible, unavailable, error }
 
     private(set) var state: State = .off
@@ -15,6 +15,10 @@ final class DataBroadcasting: NSObject, WKScriptMessageHandler {
     private(set) var errorMessage: String?
 
     @ObservationIgnored private(set) var webView: WKWebView?
+    /// d ボタンを押してから画面が出るまで。
+    private(set) var isOpening = false
+    @ObservationIgnored private var opening: Task<Void, Never>?
+    @ObservationIgnored private var size = CGSize.zero
     @ObservationIgnored private var handler: BMLSchemeHandler?
     /// 放送波から読んだ現在の番組の event_id が届いたときに呼ぶ。
     @ObservationIgnored var onPresentEvent: ((Int) -> Void)?
@@ -25,7 +29,8 @@ final class DataBroadcasting: NSObject, WKScriptMessageHandler {
 
     static let scheme = "konomitv-bml"
 
-    func start(channel: Channel, quality: String, client: APIClient, settings: LocalSettings) {
+    /// `shows` なら、読み込めたら画面を出すところまで進める。
+    func start(channel: Channel, quality: String, client: APIClient, settings: LocalSettings, shows: Bool) {
         stop()
         let handler = BMLSchemeHandler(client: client)
         self.handler = handler
@@ -50,12 +55,40 @@ final class DataBroadcasting: NSObject, WKScriptMessageHandler {
         web.scrollView.isScrollEnabled = false
         web.scrollView.contentInsetAdjustmentBehavior = .never
         web.isUserInteractionEnabled = false
+        web.navigationDelegate = self
         webView = web
         state = .loading
+        isOpening = shows
         web.load(URLRequest(url: URL(string: "\(Self.scheme)://app/index.html")!))
     }
 
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        let page = size.width > 0 ? "{pageSize: {width: \(Int(size.width)), height: \(Int(size.height))}}" : ""
+        call("KonomiBML.start(\(page))")
+    }
+
+    /// 読み込んだ直後の BML は画面を隠して d ボタンを待っている。番組によっては最初の文書が別の文書へ移るので、出るまで押し直す。
+    private func showWhenReady() {
+        guard isOpening, opening == nil else { return }
+        opening = Task { [weak self] in
+            for _ in 0..<12 {
+                try? await Task.sleep(for: .seconds(2.5))
+                guard let self, !Task.isCancelled, self.state != .visible else { break }
+                self.press("d")
+            }
+            guard !Task.isCancelled else { return }
+            self?.finishOpening()
+        }
+    }
+
+    private func finishOpening() {
+        opening?.cancel()
+        opening = nil
+        isOpening = false
+    }
+
     func stop() {
+        finishOpening()
         webView?.evaluateJavaScript("window.KonomiBML && KonomiBML.stop()")
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "bml")
         webView = nil
@@ -75,6 +108,7 @@ final class DataBroadcasting: NSObject, WKScriptMessageHandler {
 
     func resize(_ size: CGSize) {
         guard size.width > 0 else { return }
+        self.size = size
         call("KonomiBML.resize(\(Int(size.width)), \(Int(size.height)))")
     }
 
@@ -86,7 +120,14 @@ final class DataBroadcasting: NSObject, WKScriptMessageHandler {
         guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
         switch type {
         case "state":
-            if let s = (body["state"] as? String).flatMap(State.init(rawValue:)) { state = s }
+            if let s = (body["state"] as? String).flatMap(State.init(rawValue:)) {
+                state = s
+                switch s {
+                case .ready, .invisible: showWhenReady()
+                case .visible, .unavailable, .error: finishOpening()
+                case .off, .loading: break
+                }
+            }
         case "usedKeys":
             enabledKeys = Set(body["keys"] as? [String] ?? ["d"])
         case "videoRect":

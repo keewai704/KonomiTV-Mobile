@@ -21,6 +21,8 @@ struct TimetableScreen: View {
     @State private var scrolledToNow = false
     /// タブを離れたときの位置。戻ると先頭に戻ってしまうので、これで元に戻す。
     @State private var leftAt: CGPoint?
+    /// 表の配置が終わったか。それまでは動かしても無視される。
+    @State private var laidOut = false
     @State private var showsSettings = false
 
     private let hourColumn: CGFloat = 34
@@ -153,9 +155,21 @@ struct TimetableScreen: View {
             table = try await c.timetable(start: day, end: day.addingTimeInterval(24 * 3600), type: type,
                                           pinnedChannelIDs: type == nil ? settings.synced.pinnedChannelIDs : [])
             error = nil
-            if !scrolledToNow, day == Self.broadcastDay(of: .now) { scrolledToNow = true; scrollToNow() }
+            showInitialPosition()
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
+        }
+    }
+
+    /// 開いたときは今の時刻、タブを戻ったときは前の位置を出す。
+    private func showInitialPosition() {
+        guard laidOut else { return }
+        if let p = leftAt {
+            leftAt = nil
+            position.scrollTo(point: p)
+        } else if !scrolledToNow, day == Self.broadcastDay(of: .now) {
+            scrolledToNow = true
+            scrollToNow()
         }
     }
 
@@ -200,11 +214,11 @@ struct TimetableScreen: View {
         }
         .scrollPosition($position)
         .onDisappear { leftAt = offset.point }
-        .onAppear {
-            guard let p = leftAt else { return }
-            leftAt = nil
-            // 配置が終わってから動かす
-            Task { position.scrollTo(point: p) }
+        .onAppear { Task { showInitialPosition() } }
+        .onScrollGeometryChange(for: Bool.self) { $0.containerSize.height > 0 && $0.contentSize.height > $0.containerSize.height } action: { _, ready in
+            laidOut = ready
+            // 配置の途中で動かすと無視されるので、次の周期で動かす
+            Task { showInitialPosition() }
         }
         .onScrollGeometryChange(for: CGRect.self) { g in
             CGRect(x: max(0, g.contentOffset.x + g.contentInsets.leading), y: max(0, g.contentOffset.y + g.contentInsets.top),

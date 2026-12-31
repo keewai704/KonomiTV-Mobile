@@ -153,7 +153,9 @@ final class PlayerSession {
             player.open(client.liveStreamURL(displayChannelID: c.channel.displayChannelID, quality: path), live: true,
                         captions: style, buffer: stream.lowLatency ? 800 : 2000)
             events = Task { await watchEvents(c.channel.displayChannelID, path) }
-            if bml.state != .off { bml.start(channel: c.channel, quality: path, client: client, settings: settings.local) }
+            if bml.state != .off {
+                bml.start(channel: c.channel, quality: path, client: client, settings: settings.local, shows: bml.state == .visible || bml.isOpening)
+            }
         case .video(let p):
             if let file = OfflineVideoStore.shared.fileURL(for: p.id) {
                 player.open(file, live: false, captions: style, buffer: 300, startAt: startAt)
@@ -194,9 +196,13 @@ final class PlayerSession {
     }
 
     func toggleBML() {
-        if bml.state == .off || bml.state == .error, let c = channel?.channel, let client, let settings {
+        if bml.isOpening {
+            bml.stop()
+        } else if bml.state == .off || bml.state == .error, let c = channel?.channel, let client, let settings {
             bml.start(channel: c, quality: quality.path(hevc: settings.stream.liveHEVC, film: settings.stream.liveFilm),
-                      client: client, settings: settings.local)
+                      client: client, settings: settings.local, shows: true)
+        } else if bml.state == .unavailable {
+            show("この番組にはデータ放送がありません")
         } else {
             bml.press("d")
         }

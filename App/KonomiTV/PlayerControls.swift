@@ -51,6 +51,10 @@ struct PlayerSurface: View {
         .accessibilityAction(named: showsControls ? "操作を隠す" : "操作を表示") { showsControls.toggle() }
         .onAppear { scheduleHide() }
         .onChange(of: player.state) { scheduleHide() }
+        .onChange(of: bml.state) { _, s in
+            if s == .unavailable { session.show("この番組にはデータ放送がありません") }
+            if s == .error { session.show("データ放送を表示できませんでした") }
+        }
         .task(id: session.video?.id) { await tiles.load(session.video, client: model.client) }
         .sheet(isPresented: $showsRemote) { RemoteControlSheet(controller: bml) }
         .sheet(isPresented: $showsCrop) { ScreenCropSheet() }
@@ -208,7 +212,7 @@ struct PlayerSurface: View {
                            settings.local.showsComments ? "コメントを隠す" : "コメントを表示") { settings.local.showsComments.toggle() }
                 if session.isLive, settings.local.dataBroadcasting {
                     Button { session.toggleBML(); scheduleHide() } label: {
-                        Group { if bml.state == .loading { ProgressView().tint(.white) } else { Text("d").font(.headline) } }
+                        Group { if bml.state == .loading || bml.isOpening { ProgressView().tint(.white) } else { Text("d").font(.headline) } }
                             .frame(width: 40, height: 40).contentShape(.rect)
                     }
                     .buttonStyle(.plain)

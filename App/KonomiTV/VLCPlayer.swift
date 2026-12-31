@@ -37,6 +37,7 @@ final class VLCPlayer {
     @ObservationIgnored private let player: VLCMediaPlayer
     @ObservationIgnored private let proxy = VLCPlayerDelegate()
     @ObservationIgnored private var pendingSeek: Double?
+    @ObservationIgnored private var openedAt = ContinuousClock.now
 
     private static let library: VLCLibrary = {
         let l = VLCLibrary(options: ["--no-video-title-show", "--no-snapshot-preview"])
@@ -80,9 +81,14 @@ final class VLCPlayer {
     /// `startAt` は録画番組の再生を始める位置 (秒)。`buffer` は先読みの長さ (ミリ秒)。
     func open(_ url: URL, live: Bool, captions: CaptionStyle, buffer: Int, startAt: Double? = nil) {
         state = .loading
+        openedAt = .now
         isLive = live
         time = 0
         length = 0
+        isSeekable = false
+        hasCaptions = false
+        hasSuperimpose = false
+        audioTracks = []
         pendingSeek = startAt.flatMap { $0 > 1 ? $0 : nil }
         guard let media = VLCMedia(url: url) else { state = .failed("URL を開けません。"); return }
         media.addOption(":avcodec-hw=any")
@@ -179,6 +185,12 @@ final class VLCPlayer {
     }
 
     private func timeChanged(_ ms: Double) {
+        // 再生中に別の映像を開くと、libVLC の状態は「再生中」のまま変わらず、通知も来ない。
+        // 時刻が進み始めたら再生に入ったとみなす (直後に届くのは前の映像の時刻なので無視する)
+        if state == .loading {
+            guard ms > 0, player.isPlaying, openedAt.duration(to: .now) > .milliseconds(700) else { return }
+            update(.playing)
+        }
         time = ms / 1000
         if !isSeekable && player.isSeekable { isSeekable = true }
         if let s = pendingSeek, isSeekable, length > 0 {
