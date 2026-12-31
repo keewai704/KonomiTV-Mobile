@@ -6,7 +6,7 @@ func channelLists(_ channels: LiveChannels?, settings: ClientSettings) -> [(id: 
     guard let channels else { return [] }
     var out: [(id: String, label: String, channels: [LiveChannel])] = []
     let byID = Dictionary(channels.all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-    let pinned = settings.synced.pinnedChannelIDs.compactMap { byID[$0] }
+    let pinned = settings.pinnedChannelIDs.compactMap { byID[$0] }
     if !pinned.isEmpty { out.append((id: "pinned", label: "ピン留め", channels: pinned)) }
     for t in channels.availableTypes {
         var list = channels[t].filter(\.isDisplay)

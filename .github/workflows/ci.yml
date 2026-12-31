@@ -52,7 +52,7 @@ jobs:
           set -o pipefail
           DEST="platform=iOS Simulator,name=iPhone Duo,OS=27.1"
           xcodebuild test -project KonomiTV.xcodeproj -scheme KonomiTV -destination "$DEST" \
-            CODE_SIGNING_ALLOWED=NO 2>&1 | tee build.log | grep -E "error:|warning: .*(deprecated|unused)|Test run with|✘|BUILD|\*\*" || true
+            -IDEBuildingContinueBuildingAfterErrors=YES CODE_SIGNING_ALLOWED=NO 2>&1 | tee build.log | grep -E "error:|warning: .*(deprecated|unused)|Test run with|✘|BUILD|\*\*" || true
           grep -q "TEST SUCCEEDED" build.log
       - name: Upload log
         if: failure()
