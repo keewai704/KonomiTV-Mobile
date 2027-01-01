@@ -15,6 +15,8 @@ final class VLCPlayer {
     private(set) var time: Double = 0
     private(set) var length: Double = 0
     private(set) var isSeekable = false
+    /// 開いてから映像を 1 枚でも描いたか。libVLC は映像が出る前から「再生中」になる。
+    private(set) var hasPicture = false
     private(set) var isLive = false
     private(set) var audioTracks: [String] = []
     private(set) var selectedAudio = 0
@@ -86,6 +88,7 @@ final class VLCPlayer {
         time = 0
         length = 0
         isSeekable = false
+        hasPicture = false
         hasCaptions = false
         hasSuperimpose = false
         audioTracks = []
@@ -192,6 +195,8 @@ final class VLCPlayer {
             update(.playing)
         }
         time = ms / 1000
+        // 映像のない番組で待ち続けないように、20 秒で打ち切る
+        if !hasPicture, (player.media?.statistics.displayedPictures ?? 0) > 0 || openedAt.duration(to: .now) > .seconds(20) { hasPicture = true }
         if !isSeekable && player.isSeekable { isSeekable = true }
         if let s = pendingSeek, isSeekable, length > 0 {
             pendingSeek = nil

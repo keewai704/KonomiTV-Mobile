@@ -19,6 +19,11 @@ struct PlayerSurface: View {
 
     private var player: VLCPlayer { session.player }
     private var bml: DataBroadcasting { session.bml }
+    /// 映像が出るのを待っている。
+    private var waiting: Bool {
+        player.state == .loading || player.state == .idle
+            || player.state == .playing && !player.hasPicture && session.channel?.channel.isRadiochannel != true
+    }
 
     var body: some View {
         ZStack {
@@ -89,11 +94,11 @@ struct PlayerSurface: View {
 
     /// 映像が出るまでの背景。
     @ViewBuilder private var backdrop: some View {
-        if player.state == .loading || player.state == .idle, let p = session.video {
+        if waiting, let p = session.video {
             RemoteImage(url: model.client?.thumbnailURL(p.id), contentMode: .fit) { Color.black }
                 .opacity(0.35)
                 .allowsHitTesting(false)
-        } else if session.channel?.channel.isRadiochannel == true || (player.state == .loading && settings.synced.showsPlayerBackgroundImage) {
+        } else if session.channel?.channel.isRadiochannel == true || (waiting && settings.synced.showsPlayerBackgroundImage) {
             LinearGradient(colors: settings.synced.usesPureBlackPlayerBackground ? [.black] : [Color(white: 0.16), .black],
                            startPoint: .top, endPoint: .bottom)
                 .allowsHitTesting(false)
@@ -109,7 +114,7 @@ struct PlayerSurface: View {
                 Button("再試行", systemImage: "arrow.clockwise") { session.restart() }.buttonStyle(.glass)
             }
             .padding()
-        } else if player.state == .loading || player.state == .idle || session.streamStatus?.status == .standby {
+        } else if waiting || session.streamStatus?.status == .standby {
             VStack(spacing: 12) {
                 if let c = session.channel?.channel { ChannelLogo(channel: c, height: 40) }
                 ProgressView().controlSize(.large).tint(.white)
@@ -192,7 +197,7 @@ struct PlayerSurface: View {
             }
         }
         // 読み込み中と失敗の表示に重ねない
-        .opacity(player.state == .loading || failure != nil ? 0 : 1)
+        .opacity(waiting || failure != nil ? 0 : 1)
     }
 
     private func transportButton(_ symbol: String, _ label: String, size: CGFloat, action: @escaping () -> Void) -> some View {
