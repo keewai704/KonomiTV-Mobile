@@ -60,7 +60,7 @@ final class DataBroadcasting: NSObject, WKScriptMessageHandler, WKNavigationDele
         web.navigationDelegate = self
         webView = web
         state = .loading
-        isOpening = shows
+        if shows { beginOpening() }
         web.load(URLRequest(url: URL(string: "\(Self.scheme)://app/index.html")!))
     }
 
@@ -69,18 +69,22 @@ final class DataBroadcasting: NSObject, WKScriptMessageHandler, WKNavigationDele
         call("KonomiBML.start(\(page))")
     }
 
-    /// 読み込んだ直後の BML は画面を隠して d ボタンを待っている。番組によっては最初の文書が別の文書へ移るので、出るまで押し直す。
-    private func showWhenReady() {
-        guard isOpening, opening == nil else { return }
+    /// ページのプロセスが終わらされたら、もう一度 d で始め直せるようにする。
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard webView === self.webView else { return }
+        finishOpening()
+        videoRect = nil
+        state = .error
+    }
+
+    /// 出るまでの d の押し直しはページ (KonomiBML.show) がする。ここでは、いつまでも出ないときにやめる。
+    private func beginOpening() {
+        isOpening = true
         opening = Task { [weak self] in
-            for _ in 0..<24 {
-                try? await Task.sleep(for: .seconds(2.5))
-                guard let self, !Task.isCancelled, self.state != .visible else { break }
-                self.press("d")
-            }
+            try? await Task.sleep(for: .seconds(180))
             guard let self, !Task.isCancelled else { return }
-            self.gaveUp = self.state != .visible
-            self.finishOpening()
+            self.stop()
+            self.gaveUp = true
         }
     }
 
@@ -127,7 +131,7 @@ final class DataBroadcasting: NSObject, WKScriptMessageHandler, WKNavigationDele
             if let s = (body["state"] as? String).flatMap(State.init(rawValue:)) {
                 state = s
                 switch s {
-                case .ready, .invisible: showWhenReady()
+                case .ready, .invisible: if isOpening { call("KonomiBML.show()") }
                 case .visible, .unavailable, .error: finishOpening()
                 case .off, .loading: break
                 }
@@ -319,19 +323,29 @@ struct DataBroadcastingLayer: UIViewRepresentable {
 }
 
 /// データ放送のリモコン。
-struct RemoteControlSheet: View {
+struct RemoteControlPanel: View {
     let controller: DataBroadcasting
+    let close: () -> Void
 
     private let colors: [(String, Color, String)] = [("blue", .blue, "青"), ("red", .red, "赤"), ("green", .green, "緑"), ("yellow", .yellow, "黄")]
 
     var body: some View {
-        // 横向きの iPhone のように低い画面では、はみ出した分をスクロールで見せる
-        ScrollView { keys.frame(maxWidth: .infinity) }
-            .scrollBounceBehavior(.basedOnSize)
-            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-            .presentationDetents([.height(470), .large])
-            .presentationDragIndicator(.visible)
-            .presentationBackgroundInteraction(.enabled)
+        VStack(spacing: 0) {
+            HStack {
+                Text("リモコン").font(.headline)
+                Spacer()
+                Button(action: close) { Image(systemName: "xmark").font(.body.weight(.semibold)).frame(width: 44, height: 44).contentShape(.rect) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("リモコンを閉じる")
+            }
+            .padding(.leading)
+            .frame(minHeight: 50)
+            Divider()
+            // 横向きの iPhone のように低い画面では、はみ出した分をスクロールで見せる
+            ScrollView { keys.frame(maxWidth: .infinity) }
+                .scrollBounceBehavior(.basedOnSize)
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
 
     private var keys: some View {
@@ -352,7 +366,7 @@ struct RemoteControlSheet: View {
             HStack(spacing: 10) {
                 ForEach(colors, id: \.0) { name, color, label in
                     Button { controller.press(name) } label: {
-                        Capsule().fill(color).frame(width: 56, height: 28)
+                        Capsule().fill(color).frame(width: 40, height: 28)
                     }
                     .disabled(!controller.enabledKeys.contains(name))
                     .accessibilityLabel(label)
@@ -370,12 +384,12 @@ struct RemoteControlSheet: View {
             }
         }
         .buttonStyle(.glass)
-        .padding(.horizontal)
-        .padding(.vertical, 24)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 20)
     }
 
     private func key<L: View>(_ name: String, _ content: L, label: String) -> some View {
-        Button { controller.press(name) } label: { content.frame(width: 44, height: 32) }
+        Button { controller.press(name) } label: { content.frame(width: 40, height: 32) }
             .disabled(!controller.enabledKeys.contains(name))
             .accessibilityLabel(label)
     }

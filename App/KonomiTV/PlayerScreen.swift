@@ -12,6 +12,8 @@ struct PlayerScreen: View {
     /// 高さの足りない横長の画面 (横向きの iPhone) では、開くまでパネルを出さない。
     @State private var showsPanelWhenShort = false
     @State private var showsControls = true
+    /// データ放送のリモコン。操作する画面を隠さないように、パネルの場所に出す。
+    @State private var showsRemote = false
     @State private var typing = false
     @FocusState private var focused: Bool
 
@@ -22,26 +24,42 @@ struct PlayerScreen: View {
                 // 折りたたみの iPhone を開いた画面のように正方形に近くても、下に 280 pt 残れば縦に並べる
                 let sideBySide = size.width > size.height || size.height - size.width * 9 / 16 < 280
                 let short = sideBySide && size.height < 500
-                let panelShown = short ? showsPanelWhenShort : showsPanel
+                let panelShown = showsRemote || (short ? showsPanelWhenShort : showsPanel)
                 // 向きが変わっても映像のビューを作り直さない (AnyLayout は子の同一性を保つ)。
                 // 作り直すと libVLC の描画先が付け替えられ、再生が止まる。
+                let safe = geo.safeAreaInsets
+                // 映像は画面の端まで使う。パネルを出している側には広げない。キーボードの分 (大きな下の余白) は除く
+                let bottom = safe.bottom < 100 ? safe.bottom : 0
+                let bleed = !panelShown ? EdgeInsets(top: safe.top, leading: safe.leading, bottom: bottom, trailing: safe.trailing)
+                    : sideBySide ? EdgeInsets(top: safe.top, leading: safe.leading, bottom: bottom, trailing: 0)
+                    : EdgeInsets(top: 0, leading: safe.leading, bottom: 0, trailing: safe.trailing)
                 let layout = sideBySide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
                 layout {
-                    PlayerSurface(session: session, showsPanel: short ? $showsPanelWhenShort : $showsPanel,
-                                  showsControls: $showsControls, close: { model.playing = nil })
+                    PlayerSurface(session: session, showsPanel: Binding(get: { panelShown }, set: { on in
+                                      if !on { showsRemote = false }
+                                      if short { showsPanelWhenShort = on } else { showsPanel = on }
+                                  }),
+                                  showsControls: $showsControls, bleed: bleed,
+                                  showRemote: { withAnimation(.smooth(duration: 0.3)) { showsRemote = true } }, close: { model.playing = nil })
                         .frame(maxWidth: .infinity, maxHeight: sideBySide || !panelShown ? .infinity : nil)
-                        .frame(height: sideBySide || !panelShown ? nil : size.width * 9 / 16)
+                        .frame(height: sideBySide || !panelShown ? nil : (size.width + safe.leading + safe.trailing) * 9 / 16)
                         .focusable(interactions: .edit)
                         .focusEffectDisabled()
                         .focused($focused)
                         .onKeyPress(phases: [.down, .repeat]) { handle($0) }
                     if panelShown {
-                        PlayerPanel(session: session, tab: $tab)
+                        Group {
+                            if showsRemote {
+                                RemoteControlPanel(controller: session.bml) { withAnimation(.smooth(duration: 0.3)) { showsRemote = false } }
+                            } else {
+                                PlayerPanel(session: session, tab: $tab)
+                            }
+                        }
                             .frame(width: sideBySide ? min(400, max(300, size.width * 0.34)) : nil)
                             .transition(.move(edge: sideBySide ? .trailing : .bottom).combined(with: .opacity))
                     }
                 }
-                .statusBarHidden(short && !showsControls)
+                .statusBarHidden(!panelShown && !showsControls)
                 .persistentSystemOverlays(panelShown ? .automatic : .hidden)
             }
             .background((settings.synced.usesPureBlackPlayerBackground ? Color.black : Color(white: 0.06)).ignoresSafeArea())
@@ -64,7 +82,10 @@ struct PlayerScreen: View {
             Task { await session.past.apply(filter) }
         }
         .onChange(of: session.foldRequests) {
-            withAnimation(.smooth(duration: 0.3)) { showsPanel = false; showsPanelWhenShort = false }
+            withAnimation(.smooth(duration: 0.3)) { showsPanel = false; showsPanelWhenShort = false; showsRemote = false }
+        }
+        .onChange(of: session.bml.state) { _, s in
+            if s == .off || s == .error || s == .unavailable { withAnimation(.smooth(duration: 0.3)) { showsRemote = false } }
         }
         .onChange(of: showsPanel) { _, on in settings.local.panelShown = on }
         // 文字の入力を終えたら、キーボードの操作をプレーヤーに戻す
@@ -166,7 +187,9 @@ struct PlayerScreen: View {
         switch press.characters.lowercased() {
         case "q": player.isMuted.toggle()
         case "w", "r": session.restart()
-        case "f", "p": withAnimation(.smooth(duration: 0.3)) { showsPanel.toggle(); showsPanelWhenShort.toggle() }
+        case "f", "p": withAnimation(.smooth(duration: 0.3)) { 
+            if showsRemote { showsRemote = false } else { showsPanel.toggle(); showsPanelWhenShort.toggle() }
+        }
         case "e": player.startPictureInPicture()
         case "s":
             player.showsCaptions.toggle()
@@ -197,7 +220,7 @@ struct PlayerScreen: View {
 
     private func open(_ t: PanelTab) {
         tab = t
-        withAnimation(.smooth(duration: 0.3)) { showsPanel = true; showsPanelWhenShort = true }
+        withAnimation(.smooth(duration: 0.3)) { showsRemote = false; showsPanel = true; showsPanelWhenShort = true }
     }
 
     private func setVolume(_ v: Int32) {

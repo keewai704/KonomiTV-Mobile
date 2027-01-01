@@ -6,10 +6,12 @@ struct PlayerSurface: View {
     let session: PlayerSession
     @Binding var showsPanel: Bool
     @Binding var showsControls: Bool
+    /// 映像だけを安全領域の外 (Duo の右端の列や横向きの iPhone の左右) へ広げる幅。操作は安全領域に残す。
+    let bleed: EdgeInsets
+    let showRemote: () -> Void
     let close: () -> Void
     @Environment(AppModel.self) private var model
     @Environment(AppSettings.self) private var settings
-    @State private var showsRemote = false
     @State private var showsCrop = false
     @State private var hideTask: Task<Void, Never>?
     @State private var scrub: Double?
@@ -20,25 +22,28 @@ struct PlayerSurface: View {
 
     var body: some View {
         ZStack {
-            video
-            if bml.state != .off {
-                DataBroadcastingLayer(controller: bml)
-                    .opacity(bml.state == .visible ? 1 : 0)
-                    .allowsHitTesting(false)
+            ZStack {
+                video
+                if bml.state != .off {
+                    DataBroadcastingLayer(controller: bml)
+                        .opacity(bml.state == .visible ? 1 : 0)
+                        .allowsHitTesting(false)
+                }
+                CommentOverlay(source: session.comments, lanes: session.lanes, running: player.state != .paused)
+                    // 操作のボタンと文字を読めるように、出している間は薄くする
+                    .opacity(showsControls ? 0.35 : 1)
+                backdrop
             }
-            CommentOverlay(source: session.comments, lanes: session.lanes, running: player.state != .paused)
-                // 操作のボタンと文字を読めるように、出している間は薄くする
-                .opacity(showsControls ? 0.35 : 1)
-            backdrop
-            status
+            .clipped()
+            .padding(bleed.negated)
+            status.padding(bleed.negated)
             // 隠している間も押せないだけで残し、画面の読み上げには出さない
             controls
                 .opacity(showsControls ? 1 : 0)
                 .allowsHitTesting(showsControls)
                 .accessibilityHidden(!showsControls)
         }
-        .clipped()
-        .contentShape(.rect)
+        .contentShape(Outset(insets: bleed))
         .onTapGesture {
             withAnimation(.easeOut(duration: 0.2)) { showsControls.toggle() }
             scheduleHide()
@@ -59,7 +64,6 @@ struct PlayerSurface: View {
             if on { session.show("データ放送を表示できませんでした。もう一度 d を押してください") }
         }
         .task(id: session.video?.id) { await tiles.load(session.video, client: model.client) }
-        .sheet(isPresented: $showsRemote) { RemoteControlSheet(controller: bml) }
         .sheet(isPresented: $showsCrop) { ScreenCropSheet() }
     }
 
@@ -133,8 +137,9 @@ struct PlayerSurface: View {
             LinearGradient(stops: [.init(color: .black.opacity(0.55), location: 0), .init(color: .clear, location: 0.35),
                                    .init(color: .clear, location: 0.6), .init(color: .black.opacity(0.6), location: 1)],
                            startPoint: .top, endPoint: .bottom)
+                .padding(bleed.negated)
                 .allowsHitTesting(false)
-            transport
+            transport.padding(bleed.negated)
             VStack(spacing: 0) {
                 topBar
                 Spacer(minLength: 0)
@@ -222,7 +227,7 @@ struct PlayerSurface: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("データ放送")
-                    if bml.state == .visible { iconButton("av.remote", "リモコン") { showsRemote = true } }
+                    if bml.state == .visible { iconButton("av.remote", "リモコン") { showRemote() } }
                 }
                 iconButton(showsPanel ? "arrow.up.left.and.arrow.down.right" : "sidebar.trailing", showsPanel ? "全画面にする" : "パネルを表示") {
                     withAnimation(.smooth(duration: 0.3)) { showsPanel.toggle() }
@@ -436,5 +441,18 @@ struct ScreenCropSheet: View {
             Slider(value: value, in: range, step: 1).accessibilityLabel(title)
             Text("\(Int(value.wrappedValue))%").monospacedDigit().frame(width: 48, alignment: .trailing)
         } label: { Text(title).frame(width: 90, alignment: .leading) }
+    }
+}
+
+private extension EdgeInsets {
+    var negated: EdgeInsets { EdgeInsets(top: -top, leading: -leading, bottom: -bottom, trailing: -trailing) }
+}
+
+/// 広げた映像の端でもタップを受けるための形。
+private struct Outset: Shape {
+    let insets: EdgeInsets
+    nonisolated func path(in rect: CGRect) -> Path {
+        Path(CGRect(x: rect.minX - insets.leading, y: rect.minY - insets.top,
+                    width: rect.width + insets.leading + insets.trailing, height: rect.height + insets.top + insets.bottom))
     }
 }
