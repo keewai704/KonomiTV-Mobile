@@ -54,6 +54,8 @@ targets:
         UILaunchScreen: {}
         UIApplicationSupportsMultipleScenes: true
         UIBackgroundModes: [audio]
+        # アプリを離れてもオフライン保存を続ける (BGContinuedProcessingTask)。ID は保存のたびに作る
+        BGTaskSchedulerPermittedIdentifiers: ["$(PRODUCT_BUNDLE_IDENTIFIER).offline.*"]
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft

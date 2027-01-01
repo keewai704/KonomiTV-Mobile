@@ -1,7 +1,7 @@
 import KonomiCore
 import SwiftUI
 
-/// キャプチャ・オフライン保存・マイリスト・視聴履歴への入り口。「ビデオ」の先頭に置く。
+/// 録画番組・シリーズ・マイリストなどの一覧への入り口。「ビデオ」の番組の後に置く。
 struct LibraryLinks: View {
     private static let items: [(String, String, Route)] = [
         ("録画番組", "play.rectangle", .videos), ("シリーズ", "square.stack", .seriesList),
@@ -9,25 +9,48 @@ struct LibraryLinks: View {
         ("オフライン保存", "arrow.down.circle", .offline), ("キャプチャ", "camera.viewfinder", .captures),
     ]
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .body) private var icon: CGFloat = 28
 
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 300 : sizeClass == .regular ? 200 : 150), spacing: 10)], spacing: 10) {
-            ForEach(Self.items, id: \.0) { title, symbol, route in
-                NavigationLink(value: route) {
-                    HStack(spacing: 10) {
-                        Image(systemName: symbol).foregroundStyle(.tint).frame(minWidth: 24)
-                        Text(title).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 14).padding(.vertical, 12)
-                    .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 14))
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
+        VStack(alignment: .leading, spacing: 10) {
+            Text("ライブラリ").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            let half = (Self.items.count + 1) / 2
+            if sizeClass == .regular {
+                HStack(alignment: .top, spacing: 14) { group(Self.items.prefix(half)); group(Self.items.dropFirst(half)) }
+            } else {
+                group(Self.items[...])
             }
         }
         .padding(.horizontal)
+    }
+
+    private func group(_ items: ArraySlice<(String, String, Route)>) -> some View {
+        VStack(spacing: 0) {
+            ForEach(items, id: \.0) { title, symbol, route in
+                NavigationLink(value: route) {
+                    HStack(spacing: 12) {
+                        Image(systemName: symbol).foregroundStyle(.tint).frame(width: icon)
+                        Text(title)
+                        Spacer(minLength: 8)
+                        if route == .offline, let s = offlineStatus { Text(s).foregroundStyle(.secondary).monospacedDigit() }
+                        Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 50)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                if title != items.last?.0 { Divider().padding(.leading, 16 + icon + 12) }
+            }
+        }
+        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 22))
+    }
+
+    private var offlineStatus: String? {
+        let items = OfflineVideoStore.shared.items
+        if let i = items.first(where: { $0.state == .downloading }) { return "保存中 \(Int(i.progress * 100))%" }
+        return items.isEmpty ? nil : "\(items.count)"
     }
 }
 
@@ -120,7 +143,7 @@ struct MyListScreen: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Picker("並び順", selection: $order) { ForEach(Order.allCases) { Text($0.label).tag($0) } }
-                } label: { Label("並び順", systemImage: "arrow.up.arrow.down") }
+                } label: { Label("並び順", systemImage: "arrow.up.arrow.down") }.tint(.primary)
             }
         }
         .task(id: Key(items: items, version: model.libraryVersion)) { await load(items) }
@@ -175,6 +198,7 @@ struct HistoryScreen: View {
             if !ids.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("すべて消去", systemImage: "trash") { confirmsClear = true }
+                        .tint(.primary)
                         .confirmationDialog("視聴履歴をすべて消去しますか？", isPresented: $confirmsClear, titleVisibility: .visible) {
                             Button("すべて消去", role: .destructive) { settings.synced.history.removeAll() }
                         } message: { Text("続きから再生する位置も消えます。") }
@@ -245,7 +269,8 @@ struct SearchScreen: View {
             else if let error { ContentUnavailableView("検索できませんでした", systemImage: "exclamationmark.triangle", description: Text(error)) }
             else if scope == 0 ? videos?.isEmpty == true : programs?.isEmpty == true { ContentUnavailableView.search(text: query) }
             else if (scope == 0 ? videos == nil : programs == nil), recents.isEmpty || !query.isEmpty {
-                ContentUnavailableView("録画番組と番組表を検索", systemImage: "magnifyingglass")
+                ContentUnavailableView("録画番組と番組表を検索", systemImage: "magnifyingglass",
+                                       description: Text("番組名や出演者で探せます。"))
             }
         }
         .navigationTitle("検索")
@@ -263,6 +288,7 @@ struct SearchScreen: View {
                     condition.keyword = query
                     editsCondition = true
                 }
+                .tint(hasCondition ? Color.accentColor : .primary)
             }
         }
         .sheet(item: $shown) { p in
@@ -309,7 +335,7 @@ struct SearchScreen: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text([channels.first { $0.id == p.channelID }?.name, "\(p.startTime.monthDayWeekday) \(p.timeRange)"].compactMap { $0 }.joined(separator: "・"))
                         .font(.caption).foregroundStyle(.secondary)
-                    Text(p.title).font(.headline)
+                    Text(p.title.withoutProgramMarks).font(.headline).lineLimit(3)
                     if !p.description.isEmpty { Text(p.description).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                 }
                 Spacer(minLength: 0)
@@ -360,6 +386,7 @@ struct SearchScreen: View {
 struct OfflineScreen: View {
     @Environment(AppModel.self) private var model
     @State private var store = OfflineVideoStore.shared
+    @State private var cancels: OfflineItem?
 
     var body: some View {
         List {
@@ -372,30 +399,45 @@ struct OfflineScreen: View {
                             HStack(spacing: 12) {
                                 VideoThumbnail(program: item.program, showsDuration: false).frame(width: 110)
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(item.program.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                                    Text(item.program.title.withoutProgramMarks).font(.subheadline.weight(.semibold)).lineLimit(2)
                                     status(item)
                                 }
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             }
+                            .padding(.trailing, item.state == .done ? 0 : 44)
+                            .contentShape(.rect)
                         }
                         .buttonStyle(.plain)
+                        // 中止と再試行は、スワイプや長押しを知らなくても押せるようにする
+                        .overlay(alignment: .trailing) {
+                            switch item.state {
+                            case .waiting, .downloading: rowButton("保存を中止", "stop.circle") { cancels = item }
+                            case .failed: rowButton("再試行", "arrow.clockwise.circle") { store.retry(item.id, client: model.client) }
+                            case .done: EmptyView()
+                            }
+                        }
                         .contextMenu {
                             NavigationLink(value: Route.video(item.program)) { Label("番組の詳細", systemImage: "info.circle") }
                             if item.state == .failed {
                                 Button("再試行", systemImage: "arrow.clockwise") { store.retry(item.id, client: model.client) }
                             }
-                            Button(item.state == .done || item.state == .failed ? "削除" : "保存をキャンセル", systemImage: "trash", role: .destructive) {
-                                store.delete(item.id)
+                            if item.state == .done || item.state == .failed {
+                                Button("削除", systemImage: "trash", role: .destructive) { store.delete(item.id) }
+                            } else {
+                                Button("保存を中止…", systemImage: "stop.circle", role: .destructive) { cancels = item }
                             }
                         }
                         .swipeActions {
-                            Button("削除", systemImage: "trash", role: .destructive) { store.delete(item.id) }
+                            if item.state == .done || item.state == .failed {
+                                Button("削除", systemImage: "trash", role: .destructive) { store.delete(item.id) }
+                            }
                             if item.state == .failed {
                                 Button("再試行", systemImage: "arrow.clockwise") { store.retry(item.id, client: model.client) }
                             }
                         }
                     }
                 } footer: {
-                    Text("使用中 \(Format.bytes(store.totalBytes))。保存が終わるまで、アプリを開いたままにしてください。")
+                    Text(footer)
                 }
             }
         }
@@ -406,6 +448,25 @@ struct OfflineScreen: View {
             }
         }
         .navigationTitle("オフライン保存")
+        .confirmationDialog("オフライン保存を中止しますか？", isPresented: Binding(get: { cancels != nil }, set: { if !$0 { cancels = nil } }),
+                            titleVisibility: .visible, presenting: cancels) { item in
+            Button("保存を中止", role: .destructive) { store.delete(item.id) }
+        } message: { _ in Text("ここまで保存した分は消えます。") }
+    }
+
+    private var footer: String {
+        let used = "使用中 \(Format.bytes(store.totalBytes))"
+        guard store.items.contains(where: { $0.state == .waiting || $0.state == .downloading }) else { return used }
+        return used + "\n" + (store.continuesInBackground ? "アプリを離れても保存は続きます。進み具合は\(OfflineVideoStore.progressPlace)で確かめられます。"
+                              : "保存が終わるまで、アプリを開いたままにしてください。")
+    }
+
+    private func rowButton(_ label: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.title2).foregroundStyle(.tint).frame(width: 44, height: 44).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 
     @ViewBuilder private func status(_ item: OfflineItem) -> some View {
@@ -414,7 +475,9 @@ struct OfflineScreen: View {
             Text("待機中").font(.caption).foregroundStyle(.secondary)
         case .downloading:
             ProgressView(value: item.progress) {
-                Text("\(Int(item.progress * 100))%・\(Format.bytes(item.bytes))").font(.caption).foregroundStyle(.secondary)
+                Text(["\(Int(item.progress * 100))%", Format.bytes(item.bytes), store.remainingTime(item).map { "残り約 \($0)" }]
+                    .compactMap { $0 }.joined(separator: "・"))
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
         case .done:
             Text("\(item.qualityLabel)・\(Format.bytes(item.bytes))").font(.caption).foregroundStyle(.secondary)

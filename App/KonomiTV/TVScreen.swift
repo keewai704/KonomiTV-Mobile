@@ -42,7 +42,7 @@ struct TVScreen: View {
             .padding(.bottom)
         }
         .background(Color(.systemGroupedBackground))
-        .safeAreaInset(edge: .top, spacing: 0) {
+        .safeAreaBar(edge: .top, spacing: 0) {
             if lists.count > 1 {
                 FilterChips(items: lists.map { (id: $0.id, label: $0.label) }, selection: Binding(get: { current }, set: { filter = $0 }))
             }
@@ -53,7 +53,7 @@ struct TVScreen: View {
                     ContentUnavailableView {
                         Label("サーバーに接続できません", systemImage: "wifi.exclamationmark")
                     } description: { Text(error) } actions: {
-                        Button("再読み込み") { Task { await load() } }.buttonStyle(.glass)
+                        Button("再読み込み") { Task { await load() } }.buttonStyle(.bordered)
                     }
                 } else {
                     ProgressView().controlSize(.large)
@@ -77,6 +77,7 @@ struct TVScreen: View {
                 } label: {
                     Label("並び順", systemImage: "arrow.up.arrow.down")
                 }
+                .tint(.primary)
             }
         }
         .accountToolbar()
@@ -120,13 +121,15 @@ struct FilterChips: View {
                             .padding(.vertical, 7)
                             .foregroundStyle(selected ? Color(.systemBackground) : .primary)
                             .background(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(.fill.tertiary), in: .capsule)
+                            // 見た目は小さくても、押せる高さは 44 pt にする
+                            .frame(minHeight: 44)
+                            .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
             .padding(.horizontal, 20)
-            .padding(.vertical, 8)
             .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         }
         .scrollIndicators(.hidden)
@@ -154,13 +157,16 @@ struct ChannelRowContent: View {
                         Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.tertiary).accessibilityLabel("ピン留め")
                     }
                     Spacer(minLength: 0)
-                    JikkyoForce(force: channel.channel.jikkyoForce)
-                    Label(Format.count(channel.viewerCount), systemImage: "eye")
-                        .labelStyle(CountLabelStyle())
-                        .foregroundStyle(.secondary)
-                        .accessibilityLabel("視聴者 \(channel.viewerCount) 人")
+                    // 0 は見る手がかりにならないので出さない
+                    if let f = channel.channel.jikkyoForce, f > 0 { JikkyoForce(force: f) }
+                    if channel.viewerCount > 0 {
+                        Label(Format.count(channel.viewerCount), systemImage: "eye")
+                            .labelStyle(CountLabelStyle())
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("視聴者 \(channel.viewerCount) 人")
+                    }
                 }
-                Text(channel.programPresent?.title ?? "放送休止").font(.subheadline.weight(.semibold)).lineLimit(large ? 3 : 1)
+                Text(channel.programPresent?.title.withoutProgramMarks ?? "放送休止").font(.subheadline.weight(.semibold)).lineLimit(large ? 3 : 1)
                 if let p = channel.programPresent {
                     time {
                         Text(p.timeRange).font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
@@ -168,7 +174,7 @@ struct ChannelRowContent: View {
                     }
                 }
                 if let n = channel.programFollowing {
-                    Text("次 \(n.startTime.hourMinute)  \(n.title)").font(.caption).foregroundStyle(.secondary).lineLimit(large ? 2 : 1)
+                    Text("次 \(n.startTime.hourMinute)  \(n.title.withoutProgramMarks)").font(.caption).foregroundStyle(.secondary).lineLimit(large ? 2 : 1)
                 }
             }
         }
@@ -253,13 +259,13 @@ private struct ProgramPreview: View {
                 Text(channel.channel.name).font(.subheadline.weight(.semibold))
             }
             if let p = channel.programPresent {
-                Text(p.title).font(.headline)
+                Text(p.title.withoutProgramMarks).font(.headline)
                 Text(p.timeRange).font(.caption).foregroundStyle(.secondary)
                 Text(p.description).font(.callout).lineLimit(6)
             }
             if let n = channel.programFollowing {
                 Divider()
-                Text("次: \(n.startTime.hourMinute) \(n.title)").font(.caption).foregroundStyle(.secondary)
+                Text("次: \(n.startTime.hourMinute) \(n.title.withoutProgramMarks)").font(.caption).foregroundStyle(.secondary)
             }
         }
         .padding()
@@ -295,9 +301,7 @@ struct PinnedOrderSheet: View {
             .navigationTitle("ピン留めの並び替え")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完了", systemImage: "checkmark") { dismiss() }
-                }
+                ToolbarItem(placement: .cancellationAction) { Button(role: .close) { dismiss() } }
             }
         }
     }

@@ -82,7 +82,7 @@ struct RootView: View {
 }
 
 enum AppTab: String, Hashable {
-    case tv, videos, timetable, reservations, captures, offline, mylist, history, search
+    case tv, videos, timetable, reservations, recordings, series, captures, offline, mylist, history, search
 }
 
 struct MainTabs: View {
@@ -107,6 +107,10 @@ struct MainTabs: View {
             // iPhone のタブバーは 5 つまで。ライブラリの各項目は「ビデオ」の先頭から開く
             if showsSidebarItems {
                 TabSection("ライブラリ") {
+                    Tab("録画番組", systemImage: "play.rectangle", value: AppTab.recordings) { stack { VideoListScreen() } }
+                        .customizationID("recordings")
+                    Tab("シリーズ", systemImage: "square.stack", value: AppTab.series) { stack { SeriesListScreen() } }
+                        .customizationID("series")
                     Tab("キャプチャ", systemImage: "camera.viewfinder", value: AppTab.captures) { stack { CapturesScreen() } }
                         .customizationID("captures")
                     Tab("オフライン保存", systemImage: "arrow.down.circle", value: AppTab.offline) { stack { OfflineScreen() } }
@@ -143,7 +147,7 @@ struct MainTabs: View {
         .animation(.smooth(duration: 0.3), value: model.playerMinimized)
         // 幅が狭くなって項目が消えたら、同じものを開ける「ビデオ」に移る
         .onChange(of: showsSidebarItems, initial: true) { _, shown in
-            if !shown, [.captures, .offline, .mylist, .history].contains(tab) { tab = .videos }
+            if !shown, [.recordings, .series, .captures, .offline, .mylist, .history].contains(tab) { tab = .videos }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await model.refresh() } }

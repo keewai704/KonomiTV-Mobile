@@ -20,7 +20,7 @@ struct ReservationsScreen: View {
                 }
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
+        .safeAreaBar(edge: .top, spacing: 0) {
             Picker("表示", selection: $mode) {
                 Text("予約").tag(0)
                 Text("自動予約").tag(1)
@@ -34,7 +34,7 @@ struct ReservationsScreen: View {
         .toolbar {
             if model.isEDCB {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("自動予約を追加", systemImage: "plus") { addsCondition = true }
+                    Button("自動予約を追加", systemImage: "plus") { addsCondition = true }.tint(.primary)
                 }
             }
         }
@@ -91,7 +91,7 @@ struct ReservationList: View {
                         Text("放送時間順").tag(false)
                         Text("予約数順").tag(true)
                     }
-                } label: { Label("並び順", systemImage: "arrow.up.arrow.down") }
+                } label: { Label("並び順", systemImage: "arrow.up.arrow.down") }.tint(.primary)
             }
         }
         // 詳細で変更・削除して戻ったときに読み直す
@@ -131,7 +131,7 @@ struct ReservationRow: View {
             ChannelLogo(channel: reservation.channel, height: 32)
             VStack(alignment: .leading, spacing: 3) {
                 Text("\(reservation.channel.name)・\(dayLabel(p.startTime)) \(p.timeRange)").font(.caption).foregroundStyle(.secondary)
-                Text(p.title).font(.headline).lineLimit(2)
+                Text(p.title.withoutProgramMarks).font(.headline).lineLimit(2)
                 HStack(spacing: 10) {
                     switch reservation.group {
                     case .recording:
@@ -179,7 +179,7 @@ struct ReservationDetailScreen: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("\(reservation.channel.name)・\(reservation.program.startTime.monthDayWeekday) \(reservation.program.timeRange)")
                         .font(.subheadline).foregroundStyle(.secondary)
-                    Text(reservation.program.title).font(.title3.bold())
+                    Text(reservation.program.title.withoutProgramMarks).font(.title3.bold())
                 }
                 .listRowBackground(Color.clear)
                 // 行の角の丸みで文字の端が欠けないよう、左右を空ける
@@ -403,7 +403,7 @@ struct ConditionEditor: View {
                     if preview.isEmpty { Text("一致する番組はありません").foregroundStyle(.secondary) }
                     ForEach(preview.prefix(20)) { p in
                         VStack(alignment: .leading) {
-                            Text(p.title).font(.subheadline)
+                            Text(p.title.withoutProgramMarks).font(.subheadline)
                             Text("\(p.startTime.monthDayWeekday) \(p.timeRange)").font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -716,7 +716,7 @@ struct RankingList: View {
                         Section("放送波") { ForEach([ChannelType.gr, .bs, .cs]) { Text($0.label).tag($0.rawValue) } }
                         Section("ジャンル") { ForEach(Self.genres, id: \.value) { Text($0.title).tag($0.value) } }
                     }
-                } label: { Label("絞り込み", systemImage: "line.3.horizontal.decrease") }
+                } label: { Label("絞り込み", systemImage: "line.3.horizontal.decrease") }.tint(filter == "All" ? Color.primary : .accentColor)
             }
         }
         .refreshable { await load(1) }
@@ -738,7 +738,7 @@ struct RankingList: View {
                 .foregroundStyle(i < 3 ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                 .frame(minWidth: 32)
             VStack(alignment: .leading, spacing: 2) {
-                Text(p.title).font(.headline).lineLimit(large ? 4 : 2)
+                Text(p.title.withoutProgramMarks).font(.headline).lineLimit(large ? 4 : 2)
                 Text([channels[p.channelID]?.name, "\(p.startTime.monthDayWeekday) \(p.timeRange)"].compactMap { $0 }.joined(separator: "・"))
                     .font(.caption).foregroundStyle(.secondary)
             }

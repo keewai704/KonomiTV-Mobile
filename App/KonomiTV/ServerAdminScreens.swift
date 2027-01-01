@@ -315,7 +315,7 @@ struct MaintenanceScreen: View {
                             }
                             Spacer()
                             Button("実行") { confirm = .task(t) }
-                                .buttonStyle(.glass)
+                                .buttonStyle(.bordered)
                                 .disabled(status[t]?.isRunning == true)
                         }
                         if let s = status[t], s.isRunning {

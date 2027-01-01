@@ -32,9 +32,9 @@ struct VideosHomeScreen: View {
         } content: { home in
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
-                    LibraryLinks()
+                    // 見るものを先に出し、一覧への入り口はその後に置く
                     if !home.resume.isEmpty { shelf("続きから再生", .history) { ForEach(home.resume) { card($0) } } }
-                    shelf("新着の録画番組", .videos) { ForEach(home.latest) { card($0) } }
+                    if !home.latest.isEmpty { shelf("新着の録画番組", .videos) { ForEach(home.latest) { card($0) } } }
                     if !home.mylist.isEmpty {
                         shelf("マイリスト", .mylist) {
                             ForEach(home.mylist) { e in
@@ -48,6 +48,7 @@ struct VideosHomeScreen: View {
                     if home.latest.isEmpty {
                         ContentUnavailableView("録画番組がありません", systemImage: "play.rectangle.on.rectangle")
                     }
+                    LibraryLinks()
                 }
                 .padding(.vertical)
             }
@@ -84,10 +85,18 @@ struct VideoCardButton: View {
         Button {
             model.playing = .video(program)
         } label: {
-            if row { VideoRow(program: program) } else { VideoCard(program: program) }
+            if row { VideoRow(program: program).padding(.trailing, 44).frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect) } else { VideoCard(program: program) }
         }
         .buttonStyle(.plain)
         .contextMenu { VideoMenuItems(program: program, sheet: $sheet) }
+        // 長押しを知らなくても同じ操作にたどり着けるようにする
+        .overlay(alignment: row ? .trailing : .bottomTrailing) {
+            Menu { VideoMenuItems(program: program, sheet: $sheet) } label: {
+                Image(systemName: "ellipsis").font(.body).foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(program.title.withoutProgramMarks)の操作")
+        }
         .videoSheets(program, sheet: $sheet)
     }
 }
@@ -138,9 +147,11 @@ struct VideoListScreen: View {
                         ForEach(VideoOrder.allCases) { Text($0.label).tag($0) }
                     }
                 } label: { Label("並び順", systemImage: "arrow.up.arrow.down") }
+                .tint(.primary)
                 Button(grid ? "リスト表示" : "グリッド表示", systemImage: grid ? "list.bullet" : "square.grid.2x2") {
                     grid.toggle()
                 }
+                .tint(.primary)
             }
         }
         .refreshable { await reload() }
@@ -192,28 +203,27 @@ struct VideoListScreen: View {
 struct VideoDetailScreen: View {
     let program: RecordedProgram
     @Environment(AppModel.self) private var model
+    @Environment(AppSettings.self) private var settings
+
+    private var resume: Double? { settings.position(for: program.id).flatMap { $0 > 1 ? $0 : nil } }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                VideoThumbnail(program: program, showsDuration: false)
                 Button { model.playing = .video(program) } label: {
-                    VideoThumbnail(program: program, showsDuration: false)
-                        .overlay {
-                            Image(systemName: "play.fill")
-                                .font(.title)
-                                .frame(width: 64, height: 64)
-                                .glassEffect(.regular.interactive(), in: .circle)
-                        }
+                    Label(resume.map { "続きから再生 (\(Format.clock($0)))" } ?? "再生", systemImage: "play.fill")
+                        .font(.headline).frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("再生")
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
                 VideoInfoView(program: program)
             }
             .padding()
             .frame(maxWidth: 820)
             .frame(maxWidth: .infinity)
         }
-        .navigationTitle(program.title)
+        .navigationTitle(program.title.withoutProgramMarks)
         .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -231,13 +241,14 @@ struct VideoInfoView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(program.title).font(.title3.bold()).textSelection(.enabled)
+                Text(program.title.withoutProgramMarks).font(.title3.bold()).textSelection(.enabled)
                 Text([program.channel?.name, "\(program.startTime.longDateTime) 〜 \(program.endTime.hourMinute) (\(Format.duration(program.duration)))"]
                     .compactMap { $0 }.joined(separator: "・"))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
             actions
+            ProgramMarkLine(title: program.title)
             ProgramDescription(description: program.description, detail: program.detail, genres: program.genres)
             if !inPlayer, let s = program.seriesID {
                 Text("シリーズ").font(.title3.bold()).padding(.top, 8)
@@ -255,8 +266,9 @@ struct VideoInfoView: View {
         return HStack(spacing: 8) {
             ActionTile(title: "マイリスト", systemImage: inList ? "star.fill" : "star") { settings.toggleMyList(.video, program.id) }
             switch saved?.state {
-            case .done: ActionTileLabel(title: "保存済み", systemImage: "checkmark.circle.fill")
-            case .waiting, .downloading: ActionTileLabel(title: "保存中 \(Int((saved?.progress ?? 0) * 100))%", systemImage: "arrow.down.circle.dotted")
+            case .done: ActionTile(title: "保存済み", systemImage: "checkmark.circle.fill") { sheet = .deleteOffline }
+            case .waiting: ActionTile(title: "待機中", systemImage: "stop.circle") { sheet = .cancelOffline }
+            case .downloading: ActionTile(title: "保存中 \(Int((saved?.progress ?? 0) * 100))%", systemImage: "stop.circle") { sheet = .cancelOffline }
             case .failed, nil:
                 ActionTile(title: "オフライン", systemImage: "arrow.down.circle") { sheet = .offline }.disabled(program.isRecording)
             }
@@ -307,12 +319,12 @@ struct ProgramDescription: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if !description.isEmpty {
-                Text(description).font(.callout).textSelection(.enabled)
+                Text(description.linked).font(.callout).textSelection(.enabled)
             }
             ForEach(detail.keys.sorted(), id: \.self) { key in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(key).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-                    Text(detail[key] ?? "").font(.callout).textSelection(.enabled)
+                    Text((detail[key] ?? "").linked).font(.callout).textSelection(.enabled)
                 }
             }
             if !genres.isEmpty {
@@ -369,7 +381,7 @@ struct FileInfoSheet: View {
             .navigationTitle("ファイル情報")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("完了", systemImage: "checkmark") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button(role: .close) { dismiss() } }
             }
         }
     }
@@ -417,6 +429,7 @@ struct SeriesListScreen: View {
                         Text("更新が古い順").tag(true)
                     }
                 } label: { Label("並び順", systemImage: "arrow.up.arrow.down") }
+                .tint(.primary)
             }
         }
         .searchable(text: $query, prompt: "シリーズを検索")

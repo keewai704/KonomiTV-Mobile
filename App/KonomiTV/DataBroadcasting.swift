@@ -384,6 +384,7 @@ struct RemoteControlPanel: View {
             }
         }
         .buttonStyle(.glass)
+        .tint(.primary)
         .padding(.horizontal, 8)
         .padding(.vertical, 20)
     }

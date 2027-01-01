@@ -479,7 +479,7 @@ struct CommentPanel: View {
                 .navigationTitle("コメントの設定")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .confirmationAction) { Button("完了", systemImage: "checkmark") { showsMuteSettings = false } }
+                    ToolbarItem(placement: .cancellationAction) { Button(role: .close) { showsMuteSettings = false } }
                 }
             }
             .presentationDetents([.medium, .large])

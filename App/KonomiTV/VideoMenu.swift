@@ -31,9 +31,9 @@ struct VideoMenuItems: View {
         Section {
             switch saved?.state {
             case .waiting, .downloading:
-                Button("オフライン保存をキャンセル", systemImage: "xmark.circle") { store.delete(program.id) }
+                Button("オフライン保存を中止…", systemImage: "xmark.circle") { sheet = .cancelOffline }
             case .done:
-                Button("オフライン保存を削除", systemImage: "trash.slash") { store.delete(program.id) }
+                Button("オフライン保存を削除…", systemImage: "trash.slash") { sheet = .deleteOffline }
             case .failed, nil:
                 Button("オフライン保存…", systemImage: "arrow.down.circle") { sheet = .offline }.disabled(program.isRecording)
             }
@@ -77,8 +77,10 @@ struct VideoMenuItems: View {
 }
 
 enum VideoSheet: Identifiable {
-    case fileInfo, offline, delete
+    case fileInfo, offline, delete, cancelOffline, deleteOffline
     var id: Self { self }
+    /// シートではなく確認で出すもの。
+    var isConfirmation: Bool { self != .fileInfo && self != .offline }
 }
 
 extension View {
@@ -96,8 +98,15 @@ private struct VideoSheets: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .sheet(item: Binding(get: { sheet == .delete ? nil : sheet }, set: { sheet = $0 })) { s in
+            .sheet(item: Binding(get: { sheet?.isConfirmation == true ? nil : sheet }, set: { sheet = $0 })) { s in
                 if s == .offline { OfflineDownloadSheet(program: program) } else { FileInfoSheet(program: program) }
+            }
+            .confirmationDialog(sheet == .cancelOffline ? "オフライン保存を中止しますか？" : "オフライン保存を削除しますか？",
+                                isPresented: Binding(get: { sheet == .cancelOffline || sheet == .deleteOffline }, set: { if !$0 { sheet = nil } }),
+                                titleVisibility: .visible) {
+                Button(sheet == .cancelOffline ? "保存を中止" : "削除", role: .destructive) { OfflineVideoStore.shared.delete(program.id) }
+            } message: {
+                Text(sheet == .cancelOffline ? "ここまで保存した分は消えます。" : "この端末に保存した分だけを消します。サーバーの録画番組は残ります。")
             }
             .confirmationDialog("「\(program.title)」の録画ファイルを削除しますか？",
                                 isPresented: Binding(get: { sheet == .delete }, set: { if !$0 { sheet = nil } }), titleVisibility: .visible) {
@@ -147,7 +156,7 @@ struct OfflineDownloadSheet: View {
                     if let free, need > free {
                         Text("空き容量が足りません。画質を下げるか、保存した番組を削除してください。").foregroundStyle(.red)
                     } else {
-                        Text("サーバーで変換しながら保存します。終わるまでアプリを開いたままにしてください。")
+                        Text("サーバーで変換しながら保存します。アプリを離れても保存は続き、進み具合は\(OfflineVideoStore.progressPlace)で確かめられます。")
                     }
                 }
             }
@@ -158,7 +167,8 @@ struct OfflineDownloadSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
                         OfflineVideoStore.shared.download(program, client: model.client, quality: quality.path(hevc: hevc, film: film))
-                        model.show("オフライン保存を始めました。")
+                        model.show(OfflineVideoStore.shared.continuesInBackground ? "オフライン保存を始めました。"
+                                   : "オフライン保存を始めました。終わるまでアプリを開いたままにしてください。")
                         dismiss()
                     }
                     .buttonStyle(.glassProminent)

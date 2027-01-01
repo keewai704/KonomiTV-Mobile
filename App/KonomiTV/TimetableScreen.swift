@@ -79,7 +79,7 @@ struct TimetableScreen: View {
                 ContentUnavailableView {
                     Label("番組表を読み込めませんでした", systemImage: "calendar.badge.exclamationmark")
                 } description: { Text(error) } actions: {
-                    Button("再読み込み") { Task { await load() } }.buttonStyle(.glass)
+                    Button("再読み込み") { Task { await load() } }.buttonStyle(.bordered)
                 }
             } else {
                 ProgressView().controlSize(.large).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -102,6 +102,7 @@ struct TimetableScreen: View {
                     let today = Self.broadcastDay(of: .now)
                     if day == today { scrollToNow() } else { scrolledToNow = false; day = today }
                 }
+                .tint(.primary)
                 Menu {
                     Picker("放送波", selection: $typeRaw) {
                         if !settings.synced.pinnedChannelIDs.isEmpty { Text("ピン留め").tag("pinned") }
@@ -112,6 +113,7 @@ struct TimetableScreen: View {
                     }
                     Button("番組表の表示設定…", systemImage: "slider.horizontal.3") { showsSettings = true }
                 } label: { Label("表示", systemImage: "line.3.horizontal.decrease") }
+                .tint(.primary)
             }
         }
         .accountToolbar()
@@ -126,7 +128,7 @@ struct TimetableScreen: View {
         .sheet(isPresented: $showsSettings) {
             NavigationStack {
                 TimetableSettingsScreen()
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完了", systemImage: "checkmark") { showsSettings = false } } }
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button(role: .close) { showsSettings = false } } }
             }
             .presentationDetents([.medium, .large])
         }
@@ -336,7 +338,7 @@ private struct TimetableCell: View, Equatable {
                             .font(.caption2)
                             .foregroundStyle(r.recordingAvailability == "Full" ? .red : .orange)
                     }
-                    Text(p.title).font(.caption.weight(.semibold)).multilineTextAlignment(.leading)
+                    Text(p.title.withoutProgramMarks).font(.caption.weight(.semibold)).multilineTextAlignment(.leading)
                 }
                 if height > 70 || expanded, !p.description.isEmpty {
                     Text(p.description).font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.leading)
@@ -357,7 +359,7 @@ private struct TimetableCell: View, Equatable {
         .fixedSize(horizontal: false, vertical: expanded)
         .onHover { hovered = $0 }
         .zIndex(expanded ? 1 : 0)
-        .accessibilityLabel("\(p.startTime.hourMinute) \(p.title)\(item.reservation == nil ? "" : "、録画予約済み")")
+        .accessibilityLabel("\(p.startTime.hourMinute) \(p.title.withoutProgramMarks)\(item.reservation == nil ? "" : "、録画予約済み")")
     }
 }
 
@@ -462,7 +464,8 @@ struct ProgramDetailScreen: View {
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
-                Text(program.title).font(.title2.bold()).textSelection(.enabled)
+                Text(program.title.withoutProgramMarks).font(.title2.bold()).textSelection(.enabled)
+                ProgramMarkLine(title: program.title)
                 tags
                 HStack(spacing: 12) {
                     if model.isEDCB { reserveButton }
@@ -470,7 +473,7 @@ struct ProgramDetailScreen: View {
                         Button { watch() } label: {
                             Label("視聴する", systemImage: "tv").frame(maxWidth: .infinity, minHeight: 34)
                         }
-                        .buttonStyle(.glass)
+                        .buttonStyle(.bordered)
                     }
                 }
                 .controlSize(.large)
@@ -529,7 +532,7 @@ struct ProgramDetailScreen: View {
                       systemImage: "record.circle.fill")
                     .frame(maxWidth: .infinity, minHeight: 34)
             }
-            .buttonStyle(.glass)
+            .buttonStyle(.bordered)
             .tint(.red)
         } else if program.endTime > .now {
             if presets.count > 1 {
@@ -537,10 +540,10 @@ struct ProgramDetailScreen: View {
                     ForEach(presets) { p in Button(p.name) { Task { await reserve(p.recordSettings) } } }
                 } label: { reserveLabel } primaryAction: { Task { await reserve(nil) } }
                     .menuStyle(.button)
-                    .buttonStyle(.glassProminent)
+                    .buttonStyle(.borderedProminent)
                     .disabled(busy)
             } else {
-                Button { Task { await reserve(nil) } } label: { reserveLabel }.buttonStyle(.glassProminent).disabled(busy)
+                Button { Task { await reserve(nil) } } label: { reserveLabel }.buttonStyle(.borderedProminent).disabled(busy)
             }
         }
     }

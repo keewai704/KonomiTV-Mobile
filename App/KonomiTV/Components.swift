@@ -20,22 +20,26 @@ struct Loader<T, Content: View>: View {
                 content(value)
                     .refreshable { await reload() }
             } else if let error {
-                VStack(spacing: 0) {
-                    if let header { header.padding(.vertical) }
-                    ContentUnavailableView {
-                        Label("読み込めませんでした", systemImage: "exclamationmark.triangle")
-                    } description: {
-                        Text(error)
-                    } actions: {
-                        Button("再読み込み") { Task { await reload() } }
-                            .buttonStyle(.glass)
-                    }
+                if let header {
+                    ScrollView { VStack(spacing: 0) { failure(error); header }.padding(.vertical) }
+                } else {
+                    failure(error)
                 }
             } else {
                 ProgressView().controlSize(.large).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .task(id: id) { await reload() }
+    }
+
+    private func failure(_ message: String) -> some View {
+        ContentUnavailableView {
+            Label("読み込めませんでした", systemImage: "exclamationmark.triangle")
+        } description: {
+            Text(message)
+        } actions: {
+            Button("再読み込み") { Task { await reload() } }.buttonStyle(.bordered)
+        }
     }
 
     private func reload() async {
@@ -185,15 +189,17 @@ struct VideoCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             VideoThumbnail(program: program)
-            Text(program.title)
+            Text(program.title.withoutProgramMarks)
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(2, reservesSpace: true)
                 .multilineTextAlignment(.leading)
             Text(program.channelAndDate)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .lineLimit(2)
+                .lineLimit(2, reservesSpace: true)
                 .multilineTextAlignment(.leading)
+                // 右下に「…」を重ねる分
+                .padding(.trailing, 36)
         }
         .contentShape(.rect)
     }
@@ -210,7 +216,7 @@ struct VideoRow: View {
             VideoThumbnail(program: program)
                 .frame(width: large ? 240 : 140)
             VStack(alignment: .leading, spacing: 4) {
-                Text(program.title)
+                Text(program.title.withoutProgramMarks)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(large ? 4 : 2)
                 Text(program.channelAndDate)
@@ -259,6 +265,30 @@ struct Shelf<Content: View>: View {
             .scrollIndicators(.hidden)
             .scrollTargetBehavior(.viewAligned)
         }
+    }
+}
+
+/// 番組名から外した記号を、意味の分かる言葉で出す。
+struct ProgramMarkLine: View {
+    let title: String
+
+    var body: some View {
+        let marks = ProgramMarks.split(title).marks
+        if !marks.isEmpty { Text(marks.joined(separator: "・")).font(.footnote).foregroundStyle(.secondary) }
+    }
+}
+
+extension String {
+    /// URL を開けるリンクにする。
+    var linked: AttributedString {
+        var out = AttributedString(self)
+        guard contains("http"), let d = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return out }
+        for m in d.matches(in: self, range: NSRange(startIndex..., in: self)) {
+            guard let url = m.url, url.scheme?.hasPrefix("http") == true, let r = Range(m.range, in: self),
+                  let a = AttributedString.Index(r.lowerBound, within: out), let b = AttributedString.Index(r.upperBound, within: out) else { continue }
+            out[a..<b].link = url
+        }
+        return out
     }
 }
 

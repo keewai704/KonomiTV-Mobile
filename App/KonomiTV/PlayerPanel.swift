@@ -31,16 +31,6 @@ enum PanelTab: Hashable {
         case .social: "Twitter"
         }
     }
-
-    var symbol: String {
-        switch self {
-        case .program: "info.circle"
-        case .channel: "tv"
-        case .series: "square.stack"
-        case .comment: "text.bubble"
-        case .social: "at"
-        }
-    }
 }
 
 /// 映像の下か横に出すパネル。
@@ -55,24 +45,13 @@ struct PlayerPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                ForEach(tabs, id: \.self) { t in
-                    Button { tab = t } label: {
-                        VStack(spacing: 3) {
-                            Image(systemName: t.symbol).font(.body.weight(.medium)).symbolVariant(tab == t ? .fill : .none)
-                            Text(t.label).font(.caption2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
-                        }
-                        .foregroundStyle(tab == t ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                        .frame(maxWidth: .infinity, minHeight: 50)
-                        .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(tab == t ? .isSelected : [])
-                    .accessibilityShowsLargeContentViewer { Label(t.label, systemImage: t.symbol) }
-                }
+            Picker("表示する内容", selection: $tab) {
+                ForEach(tabs, id: \.self) { Text($0.label).tag($0) }
             }
-            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-            Divider()
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
             Group {
                 switch tab {
                 case .program:
@@ -112,24 +91,21 @@ private struct LiveProgramInfo: View {
             }
             if let p = channel.programPresent {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(p.title).font(.title3.bold()).textSelection(.enabled)
+                    Text(p.title.withoutProgramMarks).font(.title3.bold()).textSelection(.enabled)
                     Text("\(p.startTime.monthDayWeekday) \(p.timeRange) (\(Format.duration(p.duration)))")
                         .font(.subheadline).foregroundStyle(.secondary)
+                    Text(stats).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 ProgramProgress(program: p)
-                HStack(spacing: 8) {
-                    stat("勢い", channel.channel.jikkyoForce.map(Format.count) ?? "--", "コメ/分")
-                    stat("予約数", reservedCount.map(Format.count) ?? "--", "録画")
-                    stat("視聴数", Format.count(channel.viewerCount), "人")
-                }
                 HStack(spacing: 8) {
                     if model.isEDCB { RecordButton(program: p) }
                     NavigationLink(value: Route.programCaptures(
                         .init(networkID: p.networkID, serviceID: p.serviceID, eventID: p.eventID), p.title)) {
                         Label("キャプチャ", systemImage: "photo.on.rectangle").frame(maxWidth: .infinity, minHeight: 30)
                     }
-                    .buttonStyle(.glass)
+                    .buttonStyle(.bordered)
                 }
+                ProgramMarkLine(title: p.title)
                 ProgramDescription(description: p.description, detail: p.detail, genres: p.genres)
             } else {
                 Text("放送休止").font(.title3.bold())
@@ -139,7 +115,7 @@ private struct LiveProgramInfo: View {
                 NavigationLink(value: Route.program(n)) {
                     VStack(alignment: .leading, spacing: 3) {
                         Label("次の番組", systemImage: "forward.fill").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-                        Text(n.title).font(.callout.weight(.semibold)).multilineTextAlignment(.leading)
+                        Text(n.title.withoutProgramMarks).font(.callout.weight(.semibold)).multilineTextAlignment(.leading)
                         Text("\(n.timeRange) (\(Format.duration(n.duration)))").font(.caption).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -156,17 +132,9 @@ private struct LiveProgramInfo: View {
         }
     }
 
-    private func stat(_ title: String, _ value: String, _ unit: String) -> some View {
-        VStack(spacing: 2) {
-            Text(title).font(.caption2).foregroundStyle(.secondary)
-            HStack(alignment: .firstTextBaseline, spacing: 2) {
-                Text(value).font(.headline.monospacedDigit())
-                Text(unit).font(.caption2).foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: 48)
-        .background(.fill.quaternary, in: .rect(cornerRadius: 12))
-        .accessibilityElement(children: .combine)
+    private var stats: String {
+        [channel.channel.jikkyoForce.map { "実況 \(Format.count($0)) コメント/分" }, reservedCount.map { "予約 \(Format.count($0))" },
+         channel.viewerCount > 0 ? "視聴中 \(Format.count(channel.viewerCount)) 人" : nil].compactMap { $0 }.joined(separator: "・")
     }
 }
 
@@ -191,7 +159,7 @@ private struct RecordButton: View {
             }
             .frame(maxWidth: .infinity, minHeight: 30)
         }
-        .buttonStyle(.glass)
+        .buttonStyle(.bordered)
         .tint(.red)
         .disabled(busy)
         .task(id: program.id) {

@@ -17,6 +17,8 @@ final class VLCPlayer {
     private(set) var isSeekable = false
     /// 開いてから映像を 1 枚でも描いたか。libVLC は映像が出る前から「再生中」になる。
     private(set) var hasPicture = false
+    /// 位置を動かしてから、その場面の映像が出るまで。
+    private(set) var isSeeking = false
     private(set) var isLive = false
     private(set) var audioTracks: [String] = []
     private(set) var selectedAudio = 0
@@ -39,6 +41,10 @@ final class VLCPlayer {
     @ObservationIgnored private let player: VLCMediaPlayer
     @ObservationIgnored private let proxy = VLCPlayerDelegate()
     @ObservationIgnored private var pendingSeek: Double?
+    /// 動かした先と、動かしたときに描き終えていた枚数。
+    @ObservationIgnored private var seekTarget = 0.0
+    @ObservationIgnored private var seekPictures = 0
+    @ObservationIgnored private var seekedAt = ContinuousClock.now
     @ObservationIgnored private var openedAt = ContinuousClock.now
 
     private static let library: VLCLibrary = {
@@ -89,6 +95,7 @@ final class VLCPlayer {
         length = 0
         isSeekable = false
         hasPicture = false
+        isSeeking = false
         hasCaptions = false
         hasSuperimpose = false
         audioTracks = []
@@ -122,7 +129,25 @@ final class VLCPlayer {
         let t = min(max(seconds, 0), max(length - 1, 0))
         player.time = VLCTime(int: Int32(clamping: Int((t * 1000).rounded())))
         time = t
+        // 止めている間は時刻の通知が来ないので、待っている表示を出さない
+        if state == .playing {
+            seekTarget = t
+            seekPictures = pictures
+            seekedAt = .now
+            isSeeking = true
+        }
         view.pipMedia.invalidatePlaybackState()
+    }
+
+    private var pictures: Int { Int(player.media?.statistics.displayedPictures ?? 0) }
+
+    /// 動かした直後は、前の場面の時刻や途中の値が届く。動かした先の映像が出るまで、時刻は動かした先のままにする。
+    private func finishSeek(at t: Double) -> Bool {
+        let waited = seekedAt.duration(to: .now)
+        let arrived = abs(t - seekTarget) < 20 && pictures > seekPictures + 2 && waited > .milliseconds(400)
+        guard arrived || waited > .seconds(15) else { return false }
+        isSeeking = false
+        return true
     }
 
     func jump(by seconds: Double) { seek(to: time + seconds) }
@@ -194,9 +219,10 @@ final class VLCPlayer {
             guard ms > 0, player.isPlaying, openedAt.duration(to: .now) > .milliseconds(700) else { return }
             update(.playing)
         }
+        if isSeeking, !finishSeek(at: ms / 1000) { return }
         time = ms / 1000
         // 映像のない番組で待ち続けないように、20 秒で打ち切る
-        if !hasPicture, (player.media?.statistics.displayedPictures ?? 0) > 0 || openedAt.duration(to: .now) > .seconds(20) { hasPicture = true }
+        if !hasPicture, pictures > 0 || openedAt.duration(to: .now) > .seconds(20) { hasPicture = true }
         if !isSeekable && player.isSeekable { isSeekable = true }
         if let s = pendingSeek, isSeekable, length > 0 {
             pendingSeek = nil
@@ -213,7 +239,9 @@ final class VLCPlayer {
             isSeekable = player.isSeekable
             updateTracks()
             applyCaptions()
-        case .paused: state = .paused
+        case .paused:
+            state = .paused
+            isSeeking = false
         case .error: state = .failed("再生できませんでした。")
         case .stopped:
             if state == .loading { state = .failed(isLive ? "放送を受信できませんでした。" : "再生できませんでした。") }

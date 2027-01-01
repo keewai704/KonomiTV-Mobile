@@ -441,12 +441,12 @@ struct CapturesScreen: View {
             else if let e = library.error {
                 ContentUnavailableView {
                     Label("読み込めませんでした", systemImage: "exclamationmark.triangle")
-                } description: { Text(e) } actions: { Button("再読み込み") { version += 1 }.buttonStyle(.glass) }
+                } description: { Text(e) } actions: { Button("再読み込み") { version += 1 }.buttonStyle(.bordered) }
             } else if filterCount > 0 || !query.text.isEmpty {
                 ContentUnavailableView {
                     Label("条件に合うキャプチャはありません", systemImage: "line.3.horizontal.decrease")
                 } actions: {
-                    Button("絞り込みをすべて解除") { clearFilters() }.buttonStyle(.glass)
+                    Button("絞り込みをすべて解除") { clearFilters() }.buttonStyle(.bordered)
                 }
             } else {
                 ContentUnavailableView("キャプチャはありません", systemImage: "camera.viewfinder",
@@ -490,6 +490,7 @@ struct CapturesScreen: View {
                 Button("並べ替えと絞り込み", systemImage: filterCount > 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease") {
                     showsFilters = true
                 }
+                .tint(filterCount > 0 ? Color.accentColor : .primary)
                 Menu {
                     Button("選択", systemImage: "checkmark.circle") { selecting = true }.disabled(library.total == 0)
                     if library.sections.count > 1 { jumpMenu(proxy) }
@@ -504,6 +505,7 @@ struct CapturesScreen: View {
                         }
                     }
                 } label: { Label("その他", systemImage: "ellipsis") }
+                .tint(.primary)
             }
         }
     }
@@ -659,7 +661,7 @@ private struct CaptureFilterSheet: View {
             }
             .navigationTitle("並べ替えと絞り込み")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button(role: .confirm) { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(role: .close) { dismiss() } } }
             .task {
                 guard let c = model.client else { return }
                 if model.isLoggedIn { tags = (try? await c.captureTags()) ?? [] }
@@ -767,7 +769,7 @@ struct CaptureTagSheet: View {
             }
             .navigationTitle("タグを付ける")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button(role: .confirm) { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(role: .close) { dismiss() } } }
             .task { await reload() }
         }
         .presentationDetents([.medium, .large])
@@ -937,7 +939,7 @@ struct CaptureProgramsScreen: View {
                     }
                 }
                 .clipShape(.rect(cornerRadius: 12))
-            Text(p.title).font(.subheadline.weight(.semibold)).lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading)
+            Text(p.title.withoutProgramMarks).font(.subheadline.weight(.semibold)).lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading)
             Text([p.channel?.name, p.startTime.shortDateTime].compactMap { $0 }.joined(separator: "・"))
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
         }

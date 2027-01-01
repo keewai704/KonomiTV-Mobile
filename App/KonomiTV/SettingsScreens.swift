@@ -65,7 +65,7 @@ struct AccountSheet: View {
             .navigationTitle("アカウント")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button(role: .confirm) { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button(role: .close) { dismiss() } }
             }
             .sheet(isPresented: $logsIn) { LoginScreen() }
         }
