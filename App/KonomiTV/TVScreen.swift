@@ -80,7 +80,7 @@ struct TVScreen: View {
                 .tint(.primary)
             }
         }
-        .accountToolbar()
+        .menuToolbar()
         .refreshable { await load() }
         .task {
             while !Task.isCancelled {
@@ -108,31 +108,34 @@ struct FilterChips: View {
     @Binding var selection: String
 
     var body: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 8) {
-                ForEach(items, id: \.id) { item in
-                    let selected = item.id == selection
-                    Button {
-                        withAnimation(.snappy) { selection = item.id }
-                    } label: {
-                        Text(item.label)
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .foregroundStyle(selected ? Color(.systemBackground) : .primary)
-                            .background(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(.fill.tertiary), in: .capsule)
-                            // 見た目は小さくても、押せる高さは 44 pt にする
-                            .frame(minHeight: 44)
-                            .contentShape(.rect)
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    ForEach(items, id: \.id) { item in
+                        let selected = item.id == selection
+                        Button {
+                            withAnimation(.snappy) { selection = item.id }
+                        } label: {
+                            Text(item.label)
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 7)
+                                .foregroundStyle(selected ? Color(.systemBackground) : .primary)
+                                .background(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(.fill.tertiary), in: .capsule)
+                                // 見た目は小さくても、押せる高さは 44 pt にする
+                                .frame(minHeight: 44)
+                                .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
+                .padding(.horizontal, 20)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             }
-            .padding(.horizontal, 20)
-            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            .scrollIndicators(.hidden)
+            .onChange(of: selection) { _, id in withAnimation { proxy.scrollTo(id) } }
         }
-        .scrollIndicators(.hidden)
     }
 }
 

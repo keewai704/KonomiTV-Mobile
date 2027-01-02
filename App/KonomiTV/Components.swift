@@ -63,7 +63,8 @@ struct ChannelLogo: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        RemoteImage(url: model.client?.logoURL(channel.id), contentMode: .fit) {
+        // ロゴは上下に余白のある正方形の画像なので、16:9 に切り抜いて枠いっぱいに出す
+        RemoteImage(url: model.client?.logoURL(channel.id), contentMode: .fill) {
             Text(channel.name.prefix(3))
                 .font(.caption2.bold())
                 .foregroundStyle(.white)
@@ -71,22 +72,22 @@ struct ChannelLogo: View {
                 .background(Color.gray.gradient)
         }
         .frame(width: height * 16 / 9, height: height)
-        .clipShape(.rect(cornerRadius: height * 0.2))
+        .background(.white)
+        .clipShape(.rect(cornerRadius: height * 0.2, style: .continuous))
+        // 白地のロゴは背景に溶けるので、輪郭を付ける
+        .overlay { RoundedRectangle(cornerRadius: height * 0.2, style: .continuous).strokeBorder(.primary.opacity(0.12), lineWidth: 0.5) }
         .accessibilityHidden(true)
     }
 }
 
 // MARK: - アカウント
 
-/// シートは MainTabs から出す。ツールバーの中から出すと、背景を隠す指定がシートのボタンにまで効いてしまう。
-struct AccountButton: View {
+/// 設定を開く。シートは MainTabs から出す。
+struct MenuButton: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        Button { model.showsAccount = true } label: {
-            UserAvatar(size: 32)
-        }
-        .accessibilityLabel("アカウントと設定")
+        Button("メニュー", systemImage: "line.3.horizontal") { model.showsAccount = true }.tint(.primary)
     }
 }
 
@@ -119,12 +120,9 @@ struct UserAvatar: View {
 }
 
 extension View {
-    /// 画面の右上にアカウントのボタンを置く。
-    func accountToolbar() -> some View {
-        toolbar {
-            ToolbarItem(placement: .topBarTrailing) { AccountButton() }
-                .sharedBackgroundVisibility(.hidden)
-        }
+    /// 画面の左上にメニューボタンを置く。
+    func menuToolbar() -> some View {
+        toolbar { ToolbarItem(placement: .topBarLeading) { MenuButton() } }
     }
 }
 

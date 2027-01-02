@@ -2,15 +2,24 @@ import KonomiCore
 import Observation
 import SwiftUI
 
-/// 番組表: 横にチャンネル、縦に時間。1日は 4:00 から翌 4:00 まで。
+/// 番組表: 横にチャンネル、縦に時間。すべての日をつなげて並べ、番組は見えている日の分だけ読む。
 struct TimetableScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(AppSettings.self) private var settings
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.verticalSizeClass) private var verticalClass
     @SceneStorage("timetable.type") private var typeRaw = "GR"
-    @State private var day = TimetableScreen.broadcastDay(of: .now)
-    @State private var table: TimeTable?
+    /// 表の先頭。最初の日の 4:00。
+    @State private var origin: Date?
+    @State private var dayCount = 1
+    /// 読み込んだ番組表 (先頭から何日目か)。
+    @State private var tables: [Int: TimeTable] = [:]
+    /// 読み直す日。読み終わるまでは前の内容を出しておく。
+    @State private var stale: Set<Int> = []
+    @State private var loadedSource: String?
+    @State private var columns: [Column] = []
+    /// 画面の上端に見えている日 (その日の 4:00)。
+    @State private var visibleDay = Date.now
     @State private var types: [ChannelType] = ChannelType.allCases
     @State private var error: String?
     @State private var selected: SelectedProgram?
@@ -61,9 +70,22 @@ struct TimetableScreen: View {
     @Observable
     final class ScrollOffset { var point = CGPoint.zero }
 
+    /// hours は表の先頭からの時間。
     struct Window: Equatable {
         var columns = 0...8
         var hours = 0...24
+    }
+
+    struct Column: Identifiable {
+        let channel: Channel
+        var programs: [TimeTableProgram]
+        var id: String { channel.id }
+    }
+
+    private struct LoadKey: Equatable {
+        var source: String
+        var origin: Date?
+        var days: ClosedRange<Int>
     }
 
     static func broadcastDay(of date: Date) -> Date {
@@ -73,8 +95,8 @@ struct TimetableScreen: View {
 
     var body: some View {
         Group {
-            if let table {
-                grid(table).dynamicTypeSize(...Self.largestType)
+            if let origin {
+                grid(from: origin).dynamicTypeSize(...Self.largestType)
             } else if let error {
                 ContentUnavailableView {
                     Label("番組表を読み込めませんでした", systemImage: "calendar.badge.exclamationmark")
@@ -88,40 +110,36 @@ struct TimetableScreen: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             // 横向きの iPhone では番組表の高さを優先し、日付はメニューで選ぶ
             if verticalClass != .compact {
-                FilterChips(items: days.map { (id: Self.key($0), label: Self.label($0)) },
-                            selection: Binding(get: { Self.key(day) }, set: { k in if let d = days.first(where: { Self.key($0) == k }) { day = d } }))
+                FilterChips(items: days.map { (id: Self.key($0), label: label($0)) },
+                            selection: Binding(get: { Self.key(visibleDay) }, set: { k in if let d = days.first(where: { Self.key($0) == k }) { go(to: d) } }))
                     .background(.bar)
             }
         }
         .navigationTitle("番組表")
-        .navigationSubtitle("\(Self.label(day))・\(type?.label ?? "ピン留め")")
+        .navigationSubtitle("\(label(visibleDay))・\(type?.label ?? "ピン留め")")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button("現在時刻へ", systemImage: "clock") {
-                    let today = Self.broadcastDay(of: .now)
-                    if day == today { scrollToNow() } else { scrolledToNow = false; day = today }
-                }
-                .tint(.primary)
+                Button("現在時刻へ", systemImage: "clock") { scrollToNow() }.tint(.primary)
                 Menu {
                     Picker("放送波", selection: $typeRaw) {
                         if !settings.synced.pinnedChannelIDs.isEmpty { Text("ピン留め").tag("pinned") }
                         ForEach(types) { Text($0.label).tag($0.rawValue) }
                     }
                     if verticalClass == .compact {
-                        Picker("日付", selection: $day) { ForEach(days, id: \.self) { Text(Self.label($0)).tag($0) } }.pickerStyle(.menu)
+                        Picker("日付", selection: Binding(get: { visibleDay }, set: { go(to: $0) })) { ForEach(days, id: \.self) { Text(label($0)).tag($0) } }.pickerStyle(.menu)
                     }
                     Button("番組表の表示設定…", systemImage: "slider.horizontal.3") { showsSettings = true }
                 } label: { Label("表示", systemImage: "line.3.horizontal.decrease") }
                 .tint(.primary)
             }
         }
-        .accountToolbar()
-        .task(id: "\(typeRaw)-\(day.timeIntervalSince1970)") { await load() }
+        .menuToolbar()
+        .task(id: LoadKey(source: source, origin: origin, days: neededDays)) { await load() }
         .task {
             if let t = try? await model.client?.channels().availableTypes, !t.isEmpty { types = t }
         }
-        .sheet(item: $selected, onDismiss: { Task { await load() } }) { s in
+        .sheet(item: $selected, onDismiss: { Task { await reload() } }) { s in
             NavigationStack { ProgramDetailScreen(program: s.program, channel: s.channel).withRoutes() }
                 .presentationDetents([.medium, .large])
         }
@@ -134,76 +152,160 @@ struct TimetableScreen: View {
         }
     }
 
+    // MARK: 日付
+
     private static func key(_ d: Date) -> String { String(Int(d.timeIntervalSince1970)) }
-    private static func label(_ d: Date) -> String {
-        d == broadcastDay(of: .now) ? "今日 \(d.monthDayWeekday)" : d.monthDayWeekday
+    private func label(_ d: Date) -> String { d == labelledDay(of: .now) ? "今日 \(d.monthDayWeekday)" : d.monthDayWeekday }
+
+    /// 日付が変わる時刻。28 時間表記なら 4 時、そうでなければ 0 時。
+    private var firstHour: Int { settings.synced.uses28HourClock ? 4 : 0 }
+
+    /// その時刻の日付 (その日の 4:00 で表す)。
+    private func labelledDay(of date: Date) -> Date {
+        firstHour == 4 ? Self.broadcastDay(of: date) : Calendar.tokyo.startOfDay(for: date).addingTimeInterval(4 * 3600)
     }
 
     private var days: [Date] {
-        let today = Self.broadcastDay(of: .now)
-        let first = table.map { Self.broadcastDay(of: $0.dateRange.earliest) } ?? today
-        let last = table.map { Self.broadcastDay(of: $0.dateRange.latest) } ?? today.addingTimeInterval(7 * 86400)
-        // 過去の番組表が長く残っているサーバーでも、選べる日付は前後 2 週間ほどに抑える
-        var d = max(min(first, today), today.addingTimeInterval(-14 * 86400))
-        var out: [Date] = []
-        while d <= last && out.count < 32 {
-            out.append(d)
-            d = d.addingTimeInterval(86400)
-        }
-        if !out.contains(day) { out.append(day) }
-        return out.sorted()
+        guard let origin else { return [labelledDay(of: .now)] }
+        return (0..<dayCount).map { origin.addingTimeInterval(Double($0) * 86400) }
+    }
+
+    private func go(to d: Date) {
+        if d == labelledDay(of: .now) { scrollToNow() } else { scroll(to: d) }
+    }
+
+    private func scrollToNow() { scroll(to: .now.addingTimeInterval(-1800)) }
+
+    private func scroll(to date: Date) {
+        guard let origin else { return }
+        let p = CGPoint(x: offset.point.x, y: max(0, y(date, from: origin)))
+        // 遠い日まで動かすと途中の日をすべて通るので、すぐに移る
+        if abs(p.y - offset.point.y) < 36 * hourHeight { withAnimation { position.scrollTo(point: p) } } else { position.scrollTo(point: p) }
+    }
+
+    // MARK: 読み込み
+
+    private var source: String { type?.rawValue ?? settings.synced.pinnedChannelIDs.joined(separator: ",") }
+
+    /// 番組を読んでおく日。見えている範囲の前後 6 時間まで含める。
+    private var neededDays: ClosedRange<Int> {
+        let last = dayCount - 1
+        let low = min(max(0, (window.hours.lowerBound - 6) / 24), last)
+        return low...max(low, min(last, (window.hours.upperBound + 6) / 24))
     }
 
     private func load() async {
         guard let c = model.client else { return }
         if type == nil, settings.synced.pinnedChannelIDs.isEmpty { typeRaw = "GR"; return }
+        let key = source, wave = type
+        let pinned = wave == nil ? settings.synced.pinnedChannelIDs : []
+        error = nil
+        func fetch(_ day: Date) async throws -> TimeTable {
+            let t = try await c.timetable(start: day, end: day.addingTimeInterval(86400), type: wave, pinnedChannelIDs: pinned)
+            try Task.checkCancellation()
+            return t
+        }
         do {
-            table = try await c.timetable(start: day, end: day.addingTimeInterval(24 * 3600), type: type,
-                                          pinnedChannelIDs: type == nil ? settings.synced.pinnedChannelIDs : [])
-            error = nil
-            showInitialPosition()
+            if origin == nil || loadedSource != key {
+                let day = origin.map { $0.addingTimeInterval(Double(neededDays.lowerBound) * 86400) } ?? Self.broadcastDay(of: .now)
+                start(try await fetch(day), day: day, source: key)
+            }
+            guard let origin else { return }
+            for i in neededDays where tables[i] == nil || stale.contains(i) {
+                let t = try await fetch(origin.addingTimeInterval(Double(i) * 86400))
+                tables[i] = t
+                stale.remove(i)
+                rebuild()
+            }
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
         }
     }
 
+    private func reload() async {
+        stale = Set(tables.keys)
+        await load()
+    }
+
+    /// 最初に読んだ 1 日分から、表の範囲を決める。
+    private func start(_ t: TimeTable, day: Date, source: String) {
+        let today = Self.broadcastDay(of: .now)
+        // 過去の番組表が長く残っているサーバーでも、2 週間前までに抑える
+        let first = min(max(Self.broadcastDay(of: t.dateRange.earliest), today.addingTimeInterval(-14 * 86400)), day)
+        let last = max(Self.broadcastDay(of: t.dateRange.latest), day)
+        if let old = origin, old != first {
+            // 先頭の日が変わっても、見ている時刻を保つ
+            position.scrollTo(point: CGPoint(x: offset.point.x, y: max(0, offset.point.y + y(old, from: first))))
+        }
+        origin = first
+        dayCount = min(Int((last.timeIntervalSince(first) / 86400).rounded()) + 1, 32)
+        tables = [Int((day.timeIntervalSince(first) / 86400).rounded()): t]
+        stale = []
+        loadedSource = source
+        rebuild()
+    }
+
+    /// 読んだ日をつなげて、チャンネルごとの列にする。日をまたぐ番組は両方の日に入っているので、1 つにする。
+    private func rebuild() {
+        var out: [Column] = []
+        for (_, t) in tables.sorted(by: { $0.key < $1.key }) {
+            var at = 0
+            for c in Self.columns(of: t) {
+                if let i = out.firstIndex(where: { $0.id == c.id }) {
+                    let known = Set(out[i].programs.map(\.id))
+                    out[i].programs += c.programs.filter { !known.contains($0.id) }
+                    at = i + 1
+                } else {
+                    out.insert(c, at: at)
+                    at += 1
+                }
+            }
+        }
+        columns = out
+    }
+
+    private static func columns(of t: TimeTable) -> [Column] {
+        t.channels.flatMap { c in
+            [Column(channel: c.channel, programs: c.programs)] + (c.subchannels ?? []).map { Column(channel: $0.channel, programs: $0.programs) }
+        }
+    }
+
     /// 開いたときは今の時刻、タブを戻ったときは前の位置を出す。
     private func showInitialPosition() {
-        guard laidOut else { return }
+        guard laidOut, let origin else { return }
         if let p = leftAt {
             leftAt = nil
             position.scrollTo(point: p)
-        } else if !scrolledToNow, day == Self.broadcastDay(of: .now) {
+        } else if !scrolledToNow {
             scrolledToNow = true
-            scrollToNow()
+            position.scrollTo(point: CGPoint(x: 0, y: max(0, y(.now.addingTimeInterval(-1800), from: origin))))
         }
     }
 
-    private func scrollToNow() {
-        let y = max(0, Date.now.timeIntervalSince(day) / 3600 * hourHeight - hourHeight * 0.5)
-        withAnimation { position.scrollTo(point: CGPoint(x: offset.point.x, y: y)) }
-    }
+    // MARK: 表
 
-    private func columns(_ t: TimeTable) -> [(channel: Channel, programs: [TimeTableProgram])] {
-        t.channels.flatMap { c in
-            [(c.channel, c.programs)] + (c.subchannels ?? []).map { ($0.channel, $0.programs) }
-        }
-    }
+    private func y(_ date: Date, from origin: Date) -> CGFloat { CGFloat(date.timeIntervalSince(origin) / 3600) * hourHeight }
 
-    private func grid(_ t: TimeTable) -> some View {
-        let cols = columns(t)
-        let width = CGFloat(cols.count) * columnWidth
-        let height = 24 * hourHeight
-        let from = day.addingTimeInterval(Double(window.hours.lowerBound) * 3600), to = day.addingTimeInterval(Double(window.hours.upperBound) * 3600)
+    private func grid(from origin: Date) -> some View {
+        let width = CGFloat(columns.count) * columnWidth
+        let total = dayCount * 24
+        let height = CGFloat(total) * hourHeight
+        let hours = window.hours.clamped(to: 0...total)
+        let from = origin.addingTimeInterval(Double(hours.lowerBound) * 3600), to = origin.addingTimeInterval(Double(hours.upperBound) * 3600)
         return ScrollView([.horizontal, .vertical]) {
             ZStack(alignment: .topLeading) {
-                ForEach(cols.indices.filter { window.columns.contains($0) }, id: \.self) { i in
-                    ForEach(cols[i].programs.filter { $0.program.startTime < to && $0.program.endTime > from }) { p in
-                        cell(p, channel: cols[i].channel, x: hourColumn + CGFloat(i) * columnWidth)
+                ForEach(Array(columns.enumerated()).filter { window.columns.contains($0.offset) }, id: \.element.id) { i, column in
+                    ForEach(column.programs.filter { $0.program.startTime < to && $0.program.endTime > from }) { p in
+                        cell(p, channel: column.channel, x: hourColumn + CGFloat(i) * columnWidth, origin: origin, height: height)
                     }
                 }
+                ForEach(dayBreaks(hours), id: \.self) { h in
+                    Rectangle().fill(.secondary).frame(width: width, height: 1).offset(x: hourColumn, y: header + CGFloat(h) * hourHeight - 1)
+                }
+                .allowsHitTesting(false)
+                .zIndex(1)
                 TimelineView(.periodic(from: .now, by: 60)) { ctx in
-                    let ny = y(ctx.date)
+                    let ny = y(ctx.date, from: origin)
                     if ny > 0 && ny < height {
                         Rectangle().fill(.red).frame(width: width, height: 1.5)
                             .overlay(alignment: .leading) { Circle().fill(.red).frame(width: 8, height: 8).offset(x: -4) }
@@ -212,8 +314,9 @@ struct TimetableScreen: View {
                 }
                 .allowsHitTesting(false)
                 .zIndex(2)
-                Pinned(offset: offset, horizontal: true) { hourLabels }.offset(y: header).zIndex(3)
-                Pinned(offset: offset, vertical: true) { channelLabels(cols.map(\.channel)) }.offset(x: hourColumn).zIndex(4)
+                Pinned(offset: offset, horizontal: true) { hourLabels(hours, origin: origin) }
+                    .offset(y: header + CGFloat(hours.lowerBound) * hourHeight).zIndex(3)
+                Pinned(offset: offset, vertical: true) { channelLabels(columns.map(\.channel)) }.offset(x: hourColumn).zIndex(4)
                 Pinned(offset: offset, horizontal: true, vertical: true) { Rectangle().fill(.bar).frame(width: hourColumn, height: header) }.zIndex(5)
             }
             .frame(width: hourColumn + width, height: header + height, alignment: .topLeading)
@@ -234,21 +337,51 @@ struct TimetableScreen: View {
             let c = Int(r.minX / columnWidth), h = Int(r.minY / hourHeight)
             let w = Window(columns: max(0, c - 2)...(c + Int(r.width / columnWidth) + 2), hours: max(0, h - 2)...(h + Int(r.height / hourHeight) + 3))
             if w != window { window = w }
+            updateVisibleDay(top: r.minY)
         }
-        .refreshable { await load() }
+        // 大きさの設定を変えても、見ている時刻を保つ
+        .onChange(of: hourHeight) { old, new in position.scrollTo(point: CGPoint(x: offset.point.x, y: offset.point.y * new / old)) }
+        .refreshable { await reload() }
         .overlay {
-            if cols.isEmpty { ContentUnavailableView("チャンネルがありません", systemImage: "calendar") }
+            if loadedSource == source, tables[shownDay] != nil {
+                if columns.isEmpty { ContentUnavailableView("チャンネルがありません", systemImage: "calendar") }
+            } else if error != nil {
+                Button("再読み込み", systemImage: "arrow.clockwise") { Task { await load() } }.buttonStyle(.glass)
+            } else {
+                ProgressView().controlSize(.large)
+            }
         }
     }
 
-    private var hourLabels: some View {
+    /// 上端に見えている日が、先頭から何日目か。
+    private var shownDay: Int { min(max(0, (window.hours.lowerBound + 2) / 24), dayCount - 1) }
+
+    private func updateVisibleDay(top: CGFloat) {
+        guard let origin else { return }
+        // 見出しのすぐ下に少しだけ残っている時間は数えない
+        let d = labelledDay(of: origin.addingTimeInterval(Double(top / hourHeight) * 3600 + 600))
+        let shown = min(d, origin.addingTimeInterval(Double(dayCount - 1) * 86400))
+        if shown != visibleDay { visibleDay = shown }
+    }
+
+    /// 日付の変わり目 (先頭からの時間)。
+    private func dayBreaks(_ hours: ClosedRange<Int>) -> [Int] { hours.filter { $0 > 0 && ($0 + 4) % 24 == firstHour } }
+
+    private func hourLabels(_ hours: ClosedRange<Int>, origin: Date) -> some View {
         VStack(spacing: 0) {
-            ForEach(4..<28, id: \.self) { h in
-                Text("\(settings.synced.uses28HourClock ? h : h % 24)")
-                    .font(.callout.weight(.bold).monospacedDigit())
-                    .padding(.top, 4)
-                    .frame(width: hourColumn, height: hourHeight, alignment: .top)
-                    .overlay(alignment: .top) { Divider() }
+            ForEach(hours.lowerBound..<hours.upperBound, id: \.self) { h in
+                let clock = (h + 4) % 24
+                VStack(spacing: 2) {
+                    Text("\(firstHour == 4 && clock < 4 ? clock + 24 : clock)").font(.callout.weight(.bold).monospacedDigit())
+                    if clock == firstHour {
+                        let day = Calendar.tokyo.dateComponents([.month, .day], from: origin.addingTimeInterval(Double(h) * 3600))
+                        Text("\(day.month ?? 0)/\(day.day ?? 0)").font(.caption2.weight(.semibold)).foregroundStyle(.tint)
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                    }
+                }
+                .padding(.top, 4)
+                .frame(width: hourColumn, height: hourHeight, alignment: .top)
+                .overlay(alignment: .top) { Divider() }
             }
         }
         .background(.bar)
@@ -278,10 +411,8 @@ struct TimetableScreen: View {
         .background(.bar)
     }
 
-    private func y(_ date: Date) -> CGFloat { CGFloat(date.timeIntervalSince(day) / 3600) * hourHeight }
-
-    private func cell(_ p: TimeTableProgram, channel: Channel, x: CGFloat) -> some View {
-        let top = max(0, y(p.program.startTime)), bottom = min(24 * hourHeight, y(p.program.endTime))
+    private func cell(_ p: TimeTableProgram, channel: Channel, x: CGFloat, origin: Date, height: CGFloat) -> some View {
+        let top = max(0, y(p.program.startTime, from: origin)), bottom = min(height, y(p.program.endTime, from: origin))
         return TimetableCell(item: p, width: columnWidth, height: max(0, bottom - top)) {
             selected = SelectedProgram(program: p.program, channel: channel)
         }
@@ -409,8 +540,6 @@ struct TimetableSettingsScreen: View {
                 if UIDevice.current.userInterfaceIdiom == .pad {
                     Toggle("ポインターを重ねた番組を広げる", isOn: $s.synced.timetableHoverExpand)
                 }
-            } footer: {
-                if UIDevice.current.userInterfaceIdiom == .pad { Text("トラックパッドやマウスをつないでいるとき、短い番組の説明も読めるように広げます。") }
             }
             Section("ジャンルの色") {
                 ForEach(GenreTable.all.map(\.major), id: \.self) { major in

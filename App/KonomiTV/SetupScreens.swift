@@ -130,7 +130,7 @@ struct LoginScreen: View {
                         withAnimation { creating.toggle() }
                     }
                 } footer: {
-                    Text("ログインすると、設定やマイリスト・視聴履歴をデバイス間で同期できます。最初に作成したアカウントが管理者になります。")
+                    if creating { Text("最初に作成したアカウントが管理者になります。") }
                 }
             }
             .navigationTitle(creating ? "アカウント作成" : "ログイン")

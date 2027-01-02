@@ -40,9 +40,6 @@ final class OfflineVideoStore {
         return u
     }()
 
-    /// システムが継続タスクの進み具合を出す場所。
-    static var progressPlace: String { UIDevice.current.userInterfaceIdiom == .pad ? "ロック画面" : "Dynamic Island とロック画面" }
-
     private static var indexURL: URL { root.appending(path: "index.json") }
 
     init() {

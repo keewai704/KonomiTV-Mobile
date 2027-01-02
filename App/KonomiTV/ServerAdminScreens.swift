@@ -39,7 +39,7 @@ struct ServerSettingsScreen: View {
                 Task { do { try await model.client?.restartServer() } catch { self.error = error.localizedDescription } }
             }
             Button("あとで", role: .cancel) {}
-        } message: { Text("設定は、再起動すると反映されます。再起動すると、視聴中のすべての映像が止まります。") }
+        } message: { Text("視聴中のすべての映像が止まります。") }
         .task {
             guard root == nil else { return }
             do {
@@ -66,11 +66,11 @@ struct ServerSettingsScreen: View {
                 number("ポート", "server", "port", 1...65535)
                 text("HTTPS 証明書のパス", "server", "custom_https_certificate", optional: true, prompt: "未設定")
                 text("HTTPS 秘密鍵のパス", "server", "custom_https_private_key", optional: true, prompt: "未設定")
-            } header: { Text("サーバー") } footer: { Text("証明書を設定すると、local.konomi.tv の URL では接続できなくなります。通常は空欄のままにしてください。") }
+            } header: { Text("サーバー") } footer: { Text("証明書を設定すると、local.konomi.tv では接続できなくなります。") }
             Section {
                 Toggle(isOn: bool("general", "always_receive_tv_from_mirakurun")) {
                     Text("常に Mirakurun / mirakc から受信")
-                    Text("EDCB より選局が速くなります。両方に接続できる必要があります。")
+                    Text("EDCB と両方に接続できる必要があります")
                 }
                 .disabled(mirakurun)
                 Picker("優先するエリア (地デジ)", selection: optionalString("tv", "preferred_terrestrial_region")) {
@@ -81,13 +81,13 @@ struct ServerSettingsScreen: View {
                 Stepper(value: double("tv", "max_alive_time"), in: 0...60) {
                     LabeledContent("視聴後にエンコードを続ける時間", value: "\(Int(double("tv", "max_alive_time").wrappedValue)) 秒")
                 }
-            } header: { Text("テレビ") } footer: { Text("続ける時間を短くしすぎると、通信が一瞬切れただけで選局からやり直しになります。") }
-            paths("録画の保存先フォルダー", "video", "recorded_folders", "サーバーから見た絶対パスです。中の録画ファイルを自動で見つけます。")
-            paths("スキャンから除外するフォルダー", "video", "exclude_scan_paths", "一時フォルダーなどを、録画の一覧に出さないようにします。")
+            } header: { Text("テレビ") }
+            paths("録画の保存先フォルダー", "video", "recorded_folders", "サーバー上の絶対パス")
+            paths("スキャンから除外するフォルダー", "video", "exclude_scan_paths", "")
             Section {
-                minutes("録画フォルダーの確認間隔", "video", "recorded_folders_polling_interval")
-            } footer: { Text("NFS や SMB など、ネットワーク上の録画フォルダーだけを、この間隔で確認します。") }
-            paths("キャプチャの保存先フォルダー", "capture", "upload_folders", "上から順に使い、いっぱいになったら次のフォルダーに保存します。")
+                minutes("ネットワーク上の録画フォルダーの確認間隔", "video", "recorded_folders_polling_interval")
+            }
+            paths("キャプチャの保存先フォルダー", "capture", "upload_folders", "上から順に使います。")
         }
     }
 
@@ -162,7 +162,7 @@ struct ServerSettingsScreen: View {
                 }
             }
             Button("フォルダーを追加", systemImage: "plus") { write(list + [""]) }
-        } header: { Text(title) } footer: { Text(note) }
+        } header: { Text(title) } footer: { if !note.isEmpty { Text(note) } }
     }
 
     private func save() async {
@@ -220,7 +220,7 @@ struct UsersScreen: View {
         .confirmationDialog("「\(deleted?.name ?? "")」を削除しますか？", isPresented: Binding(get: { deleted != nil }, set: { if !$0 { deleted = nil } }),
                             titleVisibility: .visible, presenting: deleted) { u in
             Button("アカウントを削除", role: .destructive) { act { try await $0.deleteUser(u.name) } }
-        } message: { _ in Text("このユーザーの設定や連携もサーバーから削除されます。元に戻せません。") }
+        } message: { _ in Text("設定や連携も消えます。元に戻せません。") }
         .alert(error ?? "", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {}
     }
 
@@ -330,7 +330,7 @@ struct MaintenanceScreen: View {
             }
             Section {
                 Button("チャンネル・番組情報を更新") { run { try await $0.updateDatabase() } }
-            } footer: { Text("チャンネルや番組情報、連携したアカウントの情報を、いますぐ取り直します。") }
+            }
             Section {
                 Button("サーバーを再起動…") { confirm = .restart }
                 Button("サーバーを停止…", role: .destructive) { confirm = .shutdown }

@@ -450,7 +450,7 @@ struct CapturesScreen: View {
                 }
             } else {
                 ContentUnavailableView("キャプチャはありません", systemImage: "camera.viewfinder",
-                                       description: Text("視聴中にカメラのボタンを押すと、ここに並びます。"))
+                                       description: Text("視聴中にカメラのボタンで撮れます。"))
             }
         }
     }
@@ -480,7 +480,7 @@ struct CapturesScreen: View {
                                     selected = []
                                     Task { await actions.delete(ids) }
                                 }
-                            } message: { Text("サーバーに保存した画像ファイルも削除されます。元に戻せません。") }
+                            } message: { Text("元に戻せません。") }
                     }
                 }
                 .disabled(selected.isEmpty)
@@ -614,8 +614,7 @@ private struct CaptureFilterSheet: View {
                         Toggle("お気に入りのみ", isOn: $query.favoritesOnly)
                         if !tags.isEmpty {
                             NavigationLink {
-                                MultiPicker(title: "タグ", footer: "選んだタグがすべて付いているキャプチャを表示します。",
-                                            items: tags.map { ($0.id, "\($0.name) (\($0.captureCount))") }, selection: $query.tagIDs)
+                                MultiPicker(title: "タグ", items: tags.map { ($0.id, "\($0.name) (\($0.captureCount))") }, selection: $query.tagIDs)
                             } label: {
                                 LabeledContent("タグ", value: query.tagIDs.isEmpty ? "すべて"
                                     : tags.filter { query.tagIDs.contains($0.id) }.map(\.name).joined(separator: "、"))
@@ -646,9 +645,7 @@ private struct CaptureFilterSheet: View {
                         Toggle(t.label, isOn: Binding(get: { query.targets.contains(t) },
                                                       set: { if $0 { query.targets.insert(t) } else { query.targets.remove(t) } }))
                     }
-                } header: { Text("検索する範囲") } footer: {
-                    Text("何も選ばないと、チャンネル名とファイル名も含めたすべての項目から探します。")
-                }
+                } header: { Text("検索する範囲") }
                 Section {
                     Button("絞り込みをすべて解除", role: .destructive) {
                         let (order, text) = (query.order, query.text)
@@ -764,7 +761,7 @@ struct CaptureTagSheet: View {
             .overlay {
                 if tags == nil { ProgressView() }
                 else if tags?.isEmpty == true {
-                    ContentUnavailableView("タグはまだありません", systemImage: "tag", description: Text("作品名やキャラクター名などのタグを追加できます。"))
+                    ContentUnavailableView("タグはまだありません", systemImage: "tag")
                 }
             }
             .navigationTitle("タグを付ける")
@@ -806,8 +803,11 @@ struct CaptureTagsScreen: View {
     var body: some View {
         Group {
             if model.isLoggedIn { list } else {
-                ContentUnavailableView("ログインが必要です", systemImage: "tag",
-                                       description: Text("タグはアカウントごとに保存されます。右上のアカウントのボタンからログインしてください。"))
+                ContentUnavailableView {
+                    Label("ログインが必要です", systemImage: "tag")
+                } actions: {
+                    Button("設定を開く") { model.showsAccount = true }.buttonStyle(.bordered)
+                }
             }
         }
         .navigationTitle("タグ別")
@@ -829,7 +829,7 @@ struct CaptureTagsScreen: View {
         .confirmationDialog("タグ「\(deleted?.name ?? "")」を削除しますか？", isPresented: Binding(get: { deleted != nil }, set: { if !$0 { deleted = nil } }),
                             titleVisibility: .visible, presenting: deleted) { t in
             Button("タグを削除", role: .destructive) { act { try await $0.deleteCaptureTag(t.id) } }
-        } message: { _ in Text("すべてのキャプチャからこのタグが外れます。キャプチャの画像は削除されません。") }
+        } message: { _ in Text("キャプチャの画像は削除されません。") }
     }
 
     private var list: some View {
@@ -1055,7 +1055,7 @@ struct CaptureViewer: View {
             } label: { Label("その他", systemImage: "ellipsis") }
             .confirmationDialog("このキャプチャを削除しますか？", isPresented: $confirmsDelete, titleVisibility: .visible) {
                 Button("キャプチャを削除", role: .destructive) { Task { await delete(c) } }
-            } message: { Text("サーバーに保存した画像ファイルも削除されます。同じ画像がほかのフォルダーにもあれば、それも削除されます。") }
+            } message: { Text("同じ画像の複製も、サーバーから削除されます。") }
         }
         ToolbarItemGroup(placement: .bottomBar) {
             Button(c.isFavorite == true ? "お気に入りを外す" : "お気に入り", systemImage: c.isFavorite == true ? "heart.fill" : "heart") {

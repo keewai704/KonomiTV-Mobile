@@ -54,7 +54,7 @@ struct VideosHomeScreen: View {
             }
         }
         .navigationTitle("ビデオ")
-        .accountToolbar()
+        .menuToolbar()
     }
 
     private func card(_ p: RecordedProgram) -> some View { VideoCardButton(program: p).modifier(ShelfItem()) }

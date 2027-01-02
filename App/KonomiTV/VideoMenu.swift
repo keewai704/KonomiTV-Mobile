@@ -121,7 +121,7 @@ private struct VideoSheets: ViewModifier {
                     }
                 }
             } message: {
-                Text("\(program.recordedVideo.filePath)\n\nサムネイルや .program.txt などの付属ファイルも削除されます。元に戻せません。")
+                Text("\(program.recordedVideo.filePath)\n\n付属ファイルも削除されます。元に戻せません。")
             }
     }
 }
@@ -154,9 +154,7 @@ struct OfflineDownloadSheet: View {
                     if let free { LabeledContent("空き容量", value: Format.bytes(free)) }
                 } footer: {
                     if let free, need > free {
-                        Text("空き容量が足りません。画質を下げるか、保存した番組を削除してください。").foregroundStyle(.red)
-                    } else {
-                        Text("サーバーで変換しながら保存します。アプリを離れても保存は続き、進み具合は\(OfflineVideoStore.progressPlace)で確かめられます。")
+                        Text("空き容量が足りません。").foregroundStyle(.red)
                     }
                 }
             }
@@ -168,7 +166,7 @@ struct OfflineDownloadSheet: View {
                     Button("保存") {
                         OfflineVideoStore.shared.download(program, client: model.client, quality: quality.path(hevc: hevc, film: film))
                         model.show(OfflineVideoStore.shared.continuesInBackground ? "オフライン保存を始めました。"
-                                   : "オフライン保存を始めました。終わるまでアプリを開いたままにしてください。")
+                                   : "保存が終わるまで、アプリを開いておいてください。")
                         dismiss()
                     }
                     .buttonStyle(.glassProminent)

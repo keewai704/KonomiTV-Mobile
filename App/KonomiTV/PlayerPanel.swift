@@ -173,7 +173,7 @@ private struct RecordButton: View {
         .confirmationDialog("録画を停止しますか？", isPresented: $confirmsStop, titleVisibility: .visible) {
             Button("録画を停止", role: .destructive) { Task { await stop() } }
         } message: {
-            Text("ここまでの録画ファイルは残りますが、残りの期間の録画は中断されます。")
+            Text("ここまでの録画は残ります。")
         }
         .alert(error ?? "", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {}
     }

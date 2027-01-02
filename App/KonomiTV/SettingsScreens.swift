@@ -3,7 +3,7 @@ import KonomiCore
 import PhotosUI
 import SwiftUI
 
-/// 右上のアバターから開くアカウントと設定。
+/// 左上のメニューボタンから開く設定。
 struct AccountSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -62,7 +62,7 @@ struct AccountSheet: View {
                     row("このアプリについて", "info.circle.fill", .blue) { AboutScreen() }
                 }
             }
-            .navigationTitle("アカウント")
+            .navigationTitle("設定")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(role: .close) { dismiss() } }
@@ -216,12 +216,10 @@ struct SyncSection: View {
                 if on { Task { await begin() } } else { settings.local.syncs = false }
             }))
             .disabled(busy)
-            .confirmationDialog("サーバーの設定と、この端末の設定が違います。どちらにそろえますか？", isPresented: $asks, titleVisibility: .visible) {
+            .confirmationDialog("どちらの設定を使いますか？", isPresented: $asks, titleVisibility: .visible) {
                 Button("サーバーの設定を使う") { Task { await start(.server) } }
-                Button("この端末の設定で上書きする", role: .destructive) { Task { await start(.device) } }
-            } message: { Text("選ばなかったほうの設定・マイリスト・視聴履歴は失われます。") }
-        } footer: {
-            Text("ピン留め・マイリスト・視聴履歴や表示の設定を、WebUI やほかの端末と共有します。画質やデータ放送の設定は、この端末だけに保存します。")
+                Button("この端末の設定を使う", role: .destructive) { Task { await start(.device) } }
+            } message: { Text("選ばなかったほうの設定・マイリスト・視聴履歴は消えます。") }
         }
     }
 
@@ -256,18 +254,13 @@ struct GeneralSettingsScreen: View {
                 NavigationLink("ピン留めしたチャンネルの並べ替え") { PinnedChannelsScreen() }
                 Toggle("実況の勢いが強い順に並べる", isOn: $s.synced.sortsChannelsByJikkyoForce)
                 NavigationLink("番組表の表示") { TimetableSettingsScreen() }
-            } header: { Text("チャンネルと番組表") } footer: {
-                if settings.synced.sortsChannelsByJikkyoForce { Text("この設定がオンの間は、ピン留めの並び順は使いません。") }
-            }
+            } header: { Text("チャンネルと番組表") }
             Section("時刻") {
                 Toggle(isOn: $s.synced.uses28HourClock) {
                     Text("28 時間表記")
-                    Text("午前 0〜3 時台を、前の日の 24〜27 時台として表示します。")
+                    Text("午前 0〜3 時を 24〜27 時と表示")
                 }
-                Toggle(isOn: $s.synced.showsOriginalBroadcastTime) {
-                    Text("録画番組の再生中に放送時刻を表示")
-                    Text("現在時刻の代わりに、再生位置に合わせた放送当時の時刻を表示します。")
-                }
+                Toggle("録画番組の再生中に放送時刻を表示", isOn: $s.synced.showsOriginalBroadcastTime)
             }
             Section("再生") {
                 Toggle("続きから再生", isOn: $s.local.resumesPlayback)
@@ -285,20 +278,11 @@ struct GeneralSettingsScreen: View {
                 OptionPicker("テレビで最初に開くタブ", $s.synced.tvPanelTab)
                 OptionPicker("ビデオで最初に開くタブ", $s.synced.videoPanelTab)
                 Toggle("読み込み中に背景を表示", isOn: $s.synced.showsPlayerBackgroundImage)
-                Toggle(isOn: $s.synced.usesPureBlackPlayerBackground) {
-                    Text("映像の周りを完全な黒にする")
-                    Text("有機 EL の画面で、黒い帯が灰色に光って見えるときに使います。")
-                }
+                Toggle("映像の周りを完全な黒にする", isOn: $s.synced.usesPureBlackPlayerBackground)
             }
             Section("リモコンとキーボード") {
-                Toggle(isOn: $s.synced.reversesChannelUpDown) {
-                    Text("チャンネルの上下をテレビのリモコンに合わせる")
-                    Text("上でチャンネル番号を上げ、下で下げます。")
-                }
-                Toggle(isOn: $s.synced.channelSelectionRequiresAlt) {
-                    Text("Option + 数字キーで選局")
-                    Text("文字の入力中に、誤って選局するのを防ぎます。")
-                }
+                Toggle("チャンネルの上下をテレビのリモコンに合わせる", isOn: $s.synced.reversesChannelUpDown)
+                Toggle("Option + 数字キーで選局", isOn: $s.synced.channelSelectionRequiresAlt)
             }
             Section {
                 if let exported { ShareLink("設定を書き出す", item: exported) }
@@ -306,8 +290,8 @@ struct GeneralSettingsScreen: View {
                 Button("設定を初期状態に戻す…", systemImage: "arrow.counterclockwise", role: .destructive) { confirmsReset = true }
                     .confirmationDialog("設定を初期状態に戻しますか？", isPresented: $confirmsReset, titleVisibility: .visible) {
                         Button("初期状態に戻す", role: .destructive) { settings.reset(); model.show("設定を初期状態に戻しました。") }
-                    } message: { Text("マイリストと視聴履歴も消えます。同期がオンのときは、ほかの端末にも反映されます。元に戻せません。") }
-            } footer: { Text("WebUI で書き出した設定ファイル (KonomiTV-Settings.json) も読み込めます。") }
+                    } message: { Text("マイリストと視聴履歴も消えます。元に戻せません。") }
+            }
         }
         .navigationTitle("全般")
         .task(id: settings.synced) { exported = writeExport() }
@@ -322,7 +306,7 @@ struct GeneralSettingsScreen: View {
                             titleVisibility: .visible, presenting: imported) { data in
             Button("マイリストと視聴履歴も読み込む", role: .destructive) { load(data, keepsLibrary: false) }
             Button("設定だけを読み込む", role: .destructive) { load(data, keepsLibrary: true) }
-        } message: { _ in Text("いまの設定は上書きされます。同期がオンのときは、ほかの端末にも反映されます。") }
+        } message: { _ in Text("いまの設定は上書きされます。") }
     }
 
     private func writeExport() -> URL? {
@@ -389,7 +373,7 @@ struct PinnedChannelsScreen: View {
         .overlay {
             if settings.synced.pinnedChannelIDs.isEmpty {
                 ContentUnavailableView("ピン留めしたチャンネルはありません", systemImage: "pin",
-                                       description: Text("「テレビ」でチャンネルを長押しすると、ピン留めできます。"))
+                                       description: Text("「テレビ」でチャンネルを長押しして追加できます。"))
             }
         }
         .navigationTitle("ピン留めの並べ替え")
@@ -419,7 +403,7 @@ struct QualitySettingsScreen: View {
                 hevc(p.liveHEVC).disabled(p.wrappedValue.live == .original)
                 Toggle(isOn: p.lowLatency) {
                     Text("低遅延")
-                    Text("放送からの遅れを短くします。回線が不安定なときは、映像が途切れやすくなります。")
+                    Text("回線が不安定だと途切れやすくなります")
                 }
                 film(p.liveFilm).disabled(p.wrappedValue.live == .original || p.wrappedValue.live == .q1080p60)
             } header: { Text("テレビ") } footer: { original(p.wrappedValue.live) }
@@ -438,21 +422,15 @@ struct QualitySettingsScreen: View {
     }
 
     private func hevc(_ v: Binding<Bool>) -> some View {
-        Toggle(isOn: v) {
-            Text("通信節約 (HEVC)")
-            Text("画質をほぼ保ったまま、通信量を半分以下にします。")
-        }
+        Toggle("通信節約 (HEVC)", isOn: v)
     }
 
     private func film(_ v: Binding<Bool>) -> some View {
-        Toggle(isOn: v) {
-            Text("24fps")
-            Text("映画やアニメを、制作時の動きに近づけます。1080p (60fps) とは併用できません。")
-        }
+        Toggle("24fps (映画・アニメ向け)", isOn: v)
     }
 
     @ViewBuilder private func original(_ q: VideoQuality) -> some View {
-        if q == .original { Text("放送波をそのまま受信します。待ち時間が短くなりますが、1 時間に約 8 GB 通信します。") }
+        if q == .original { Text("1 時間に約 8 GB 通信します。") }
     }
 }
 
@@ -478,11 +456,11 @@ struct CaptionSettingsScreen: View {
                 }
                 Toggle("文字を常に縁取りする", isOn: $s.synced.alwaysBordersCaption)
                 Toggle("文字の背景を表示", isOn: $s.local.showsCaptionBackground)
-            } footer: { Text("端末に入っていないフォントを選ぶと、近い書体で表示します。") }
+            }
             Section {
                 Toggle("テレビで表示", isOn: $s.synced.tvShowsSuperimpose)
                 Toggle("ビデオで表示", isOn: $s.synced.videoShowsSuperimpose)
-            } header: { Text("文字スーパー") } footer: { Text("緊急地震速報やニュース速報などのテロップです。") }
+            } header: { Text("文字スーパー") }
         }
         .navigationTitle("字幕")
     }
@@ -498,11 +476,11 @@ struct DataBroadcastingSettingsScreen: View {
         Form {
             Section {
                 Toggle("データ放送を使う", isOn: $s.local.dataBroadcasting)
-            } footer: { Text("テレビの視聴中に、リモコンの d ボタンで表示できます。") }
+            }
             Section {
                 Toggle("インターネットへの接続を許可", isOn: $s.local.dataBroadcastingInternet)
             } footer: {
-                Text("視聴者投票などの双方向番組に参加できます。オンの間は、視聴データがテレビ局に送られることがあります。使うときだけオンにすることをおすすめします。")
+                Text("視聴データがテレビ局に送られることがあります。")
             }
             Section {
                 LabeledContent("郵便番号") {
@@ -513,13 +491,13 @@ struct DataBroadcastingSettingsScreen: View {
                     ForEach(DataBroadcastingArea.all, id: \.value) { Text($0.name).tag($0.value) }
                 }
                 .pickerStyle(.navigationLink)
-            } header: { Text("お住まいの地域") } footer: { Text("地域のニュースや天気予報の表示に使います。") }
+            } header: { Text("お住まいの地域") }
             Section {
                 Button("保存データをリセット…", role: .destructive) { confirmsReset = true }
                     .confirmationDialog("データ放送の保存データをリセットしますか？", isPresented: $confirmsReset, titleVisibility: .visible) {
                         Button("リセット", role: .destructive) { DataBroadcasting.clearStorage(); model.show("保存データをリセットしました。") }
                     } message: { Text("元に戻せません。") }
-            } footer: { Text("ミニゲームの得点やスタンプの数、データ放送の中の設定などを消します。") }
+            }
         }
         .navigationTitle("データ放送")
     }
@@ -535,7 +513,7 @@ struct CaptureSettingsScreen: View {
                 OptionPicker("保存先", $s.synced.captureSaveMode)
                 OptionPicker("字幕の表示中", $s.synced.captureCaptionMode)
                 Toggle("クリップボードにもコピー", isOn: $s.local.copiesCaptures)
-            } footer: { Text("サーバーに保存したキャプチャは、「ビデオ」の「キャプチャ」に番組ごとにまとまります。") }
+            }
             Section {
                 TextField("Capture_%date%-%time%", text: $s.synced.captureFilenamePattern)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -547,7 +525,7 @@ struct CaptureSettingsScreen: View {
                 }
                 Button("元に戻す") { settings.synced.captureFilenamePattern = ClientSettings().captureFilenamePattern }
                     .disabled(settings.synced.captureFilenamePattern == ClientSettings().captureFilenamePattern)
-            } header: { Text("ファイル名") } footer: { Text("字幕を合成したキャプチャには、末尾に _caption が付きます。") }
+            } header: { Text("ファイル名") }
         }
         .navigationTitle("キャプチャ")
     }

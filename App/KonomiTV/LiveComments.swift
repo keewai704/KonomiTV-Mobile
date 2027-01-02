@@ -17,6 +17,8 @@ final class LiveCommentSession: CommentSource {
     /// 投稿先がニコニコ生放送のとき true (NX-Jikkyo なら false)。
     private(set) var usesNicolive = false
     private(set) var watching = false
+    /// 一覧をさかのぼって読んでいる。
+    @ObservationIgnored var isReadingBack = false
     /// 画面に流す新着コメント (受信順)。描画のたびに取り出すので監視しない。
     @ObservationIgnored private var incoming: [LiveComment] = []
 
@@ -103,7 +105,8 @@ final class LiveCommentSession: CommentSource {
 
     private func append(_ c: LiveComment, live: Bool) {
         comments.append(c)
-        if comments.count > 500 { comments.removeFirst(comments.count - 500) }
+        // 1 件ずつ消すと一覧が毎回ずれるので、まとめて消す。さかのぼって読んでいる間は消さない
+        if comments.count > (isReadingBack ? 5000 : 700) { comments.removeFirst(comments.count - 400) }
         if live { incoming.append(c) }
     }
 
@@ -180,15 +183,19 @@ final class LiveCommentSession: CommentSource {
         comments = []
         onConnected()
         var initialDone = false
+        // 最初に届く過去のコメントは、まとめて並べる
+        var initial: [LiveComment] = []
         while !Task.isCancelled {
             guard case .string(let text) = try await cs.receive() else { continue }
             switch JikkyoProtocol.parseComment(text) {
             case .chat(let chat):
                 if chat.isMine && initialDone { continue }
                 if filter.isMuted(chat) { continue }
-                append(chat, live: initialDone)
+                if initialDone { append(chat, live: true) } else { initial.append(chat) }
             case .initialDone:
+                if !initialDone { comments = Array(initial.suffix(400)) + comments }
                 initialDone = true
+                initial = []
             case .threadFailed(let code):
                 throw APIError.transport("コメントサーバーに接続できません (\(code))")
             case .other:
@@ -418,6 +425,7 @@ extension Color {
 struct CommentPanel: View {
     let session: PlayerSession
     @Environment(AppSettings.self) private var settings
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var follows = true
     @State private var showsMuteSettings = false
 
@@ -442,55 +450,74 @@ struct CommentPanel: View {
         let count = session.past.comments.count, i = session.past.passed
         let low = window.lowerBound == 0 || i - window.lowerBound > 100
         let high = window.upperBound == count || window.upperBound - i > 100
-        if window.isEmpty || window.upperBound > count || !window.contains(max(i - 1, 0)) || !low || !high {
+        let inside = window.upperBound <= count && window.contains(max(i - 1, 0)) && low
+        if inside, !high, window.count < 2000 {
+            // 下に足すだけなら、表示中の位置はずれない
+            window = window.lowerBound..<min(count, i + 400)
+        } else if !inside || !high {
             window = max(0, i - 400)..<min(count, i + 400)
         }
     }
 
-    private func follow(_ proxy: ScrollViewProxy) {
+    private func follow(_ proxy: ScrollViewProxy, animated: Bool) {
+        let before = window
         if !session.isLive { recenter() }
-        // 範囲を取り直したときは、並べ終えてから動かす
-        if let target { Task { proxy.scrollTo(target, anchor: .bottom) } }
+        guard let target else { return }
+        let smooth = animated && window.lowerBound == before.lowerBound && !reduceMotion
+        // 並べ終えてから動かす
+        Task {
+            withAnimation(smooth ? .smooth(duration: 0.35) : nil) { proxy.scrollTo(target, anchor: .bottom) }
+        }
     }
 
     var body: some View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 let target = self.target
-                List {
-                    if !session.isLive, window.lowerBound > 0, !comments.isEmpty {
-                        Button("前のコメントを表示") {
-                            follows = false
-                            let first = comments.first?.id
-                            window = max(0, window.lowerBound - 400)..<window.upperBound
-                            if let first { proxy.scrollTo(first, anchor: .top) }
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        if !session.isLive, window.lowerBound > 0, !comments.isEmpty {
+                            Button("前のコメントを表示") {
+                                follows = false
+                                let first = comments.first?.id
+                                window = max(0, window.lowerBound - 400)..<window.upperBound
+                                if let first { Task { proxy.scrollTo(first, anchor: .top) } }
+                            }
+                            .frame(minHeight: 44)
                         }
-                        .listRowBackground(Color.clear)
-                    }
-                    ForEach(comments) { c in
-                        row(c)
-                            .listRowBackground(c.id == target && !session.isLive ? Color.white.opacity(0.1) : .clear)
-                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                    }
-                    if !session.isLive, window.upperBound < session.past.comments.count, !comments.isEmpty {
-                        // 下まで来たら続きを並べる
-                        Color.clear.frame(height: 1)
-                            .listRowBackground(Color.clear)
-                            .onAppear { if !follows { window = window.lowerBound..<min(session.past.comments.count, window.upperBound + 400) } }
+                        ForEach(comments) { c in
+                            row(c)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 6)
+                                .frame(minHeight: 32)
+                                .background(c.id == target && !session.isLive ? Color.white.opacity(0.1) : .clear)
+                        }
+                        if !session.isLive, window.upperBound < session.past.comments.count, !comments.isEmpty {
+                            // 下まで来たら続きを並べる
+                            Color.clear.frame(height: 1)
+                                .onAppear { if !follows { window = window.lowerBound..<min(session.past.comments.count, window.upperBound + 400) } }
+                        }
                     }
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-                .environment(\.defaultMinListRowHeight, 32)
-                .onChange(of: target, initial: true) { if follows { follow(proxy) } }
+                // 開いたときと、過去のコメントがまとめて届いたときは、動かさずに末尾を出す
+                .onChange(of: target, initial: true) { old, new in
+                    if follows { follow(proxy, animated: old != nil && old != new && (session.isLive || abs((new ?? 0) - (old ?? 0)) < 30)) }
+                }
                 // ミュートで件数が変わったとき
                 .onChange(of: session.past.comments.count) { if !session.isLive { recenter() } }
-                .onScrollPhaseChange { _, phase in if phase == .interacting { follows = false } }
+                .onScrollPhaseChange { _, phase, context in
+                    if phase == .interacting { follows = false }
+                    // 自分で末尾まで戻ったら、また追いかける
+                    let g = context.geometry
+                    if phase == .idle, session.isLive, !follows, g.visibleRect.maxY > g.contentSize.height - 40 { follows = true }
+                }
+                .onChange(of: follows, initial: true) { _, on in session.live.isReadingBack = !on }
+                .onDisappear { session.live.isReadingBack = false }
                 .overlay(alignment: .bottom) {
                     if !follows, !comments.isEmpty {
                         Button(session.isLive ? "最新のコメントへ" : "再生位置へ", systemImage: "arrow.down") {
                             follows = true
-                            follow(proxy)
+                            follow(proxy, animated: false)
                         }
                         .buttonStyle(.glass)
                         .padding(.bottom, 8)

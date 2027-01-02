@@ -28,14 +28,10 @@ struct JikkyoSettingsScreen: View {
                     Button("ニコニコアカウントと連携") { Task { await link() } }.disabled(!model.isLoggedIn)
                 }
             } header: { Text("アカウント") } footer: {
-                if let error { Text(error).foregroundStyle(.red) } else if !model.isLoggedIn { Text("連携するにはログインが必要です。") }
-                else { Text("連携すると、ニコニコ実況にコメントを投稿できます。連携しなくても NX-Jikkyo には投稿できます。") }
+                if let error { Text(error).foregroundStyle(.red) } else if !model.isLoggedIn { Text("ログインが必要です。") }
             }
             Section {
-                Toggle(isOn: $s.synced.prefersPostingToNicolive) {
-                    Text("ニコニコ実況に優先して投稿")
-                    Text("オフのときや、ニコニコ実況を使えないチャンネルでは、NX-Jikkyo に投稿します。")
-                }
+                Toggle("ニコニコ実況に優先して投稿", isOn: $s.synced.prefersPostingToNicolive)
                 Toggle("投稿したら入力欄を閉じる", isOn: $s.synced.closesCommentFormAfterSending)
             } header: { Text("コメントの投稿") }
             CommentDisplaySections()
@@ -65,10 +61,7 @@ struct CommentDisplaySections: View {
         @Bindable var s = settings
         Section("コメントの表示") {
             Toggle("映像にコメントを流す", isOn: $s.local.showsComments)
-            Toggle(isOn: $s.local.showsAllComments) {
-                Text("すべてのコメントを流す")
-                Text("重なりを許して、間引かずに表示します。")
-            }
+            Toggle("すべてのコメントを流す", isOn: $s.local.showsAllComments)
             slider("速さ", $s.synced.commentSpeedRate, 0.5...3, 0.1, "\(settings.synced.commentSpeedRate.formatted(.number.precision(.fractionLength(1)))) 倍")
             slider("文字の大きさ", Binding(get: { Double(settings.synced.commentFontSize) }, set: { settings.synced.commentFontSize = Int($0) }),
                    10...60, 1, "\(settings.synced.commentFontSize) px")
@@ -100,10 +93,7 @@ struct CommentMuteSections: View {
             Toggle("8 文字以上同じ文字が続くコメント", isOn: $s.synced.mutesConsecutive)
         }
         Section {
-            Toggle(isOn: $s.synced.normalizesMutedKeywords) {
-                Text("英数字の表記の違いを無視")
-                Text("大文字と小文字、全角と半角を区別しません。")
-            }
+            Toggle("英数字の表記の違いを無視", isOn: $s.synced.normalizesMutedKeywords)
             // 並びの途中を消しても入力欄がずれないよう、添字の範囲を確かめながら読み書きする
             ForEach(settings.synced.mutedKeywords.indices, id: \.self) { i in
                 HStack {
@@ -120,7 +110,7 @@ struct CommentMuteSections: View {
                 TextField("キーワードを追加", text: $keyword).onSubmit(addKeyword).textInputAutocapitalization(.never).autocorrectionDisabled()
                 Button("追加", action: addKeyword).disabled(keyword.isEmpty)
             }
-        } header: { Text("ミュートするキーワード") } footer: { Text("左にスワイプすると削除できます。") }
+        } header: { Text("ミュートするキーワード") }
         Section {
             ForEach(settings.synced.mutedUserIDs, id: \.self) { Text($0).font(.callout.monospaced()) }
                 .onDelete { settings.synced.mutedUserIDs.remove(atOffsets: $0) }
@@ -128,7 +118,7 @@ struct CommentMuteSections: View {
                 TextField("ユーザー ID を追加", text: $user).onSubmit(addUser).textInputAutocapitalization(.never).autocorrectionDisabled()
                 Button("追加", action: addUser).disabled(user.isEmpty)
             }
-        } header: { Text("ミュートするユーザー") } footer: { Text("コメントの一覧でコメントを長押しして、投稿したユーザーをミュートすることもできます。") }
+        } header: { Text("ミュートするユーザー") }
     }
 
     private func field<T>(_ i: Int, _ path: WritableKeyPath<MutedKeyword, T>, _ fallback: T) -> Binding<T> {
@@ -180,7 +170,7 @@ struct SocialSettingsScreen: View {
                 }
                 Button("Twitter アカウントを追加…", systemImage: "plus") { adds = .twitter }
                 Button("Bluesky アカウントを追加…", systemImage: "plus") { adds = .bluesky }
-            } header: { Text("アカウント") } footer: { if user == nil { Text("連携するにはログインが必要です。") } }
+            } header: { Text("アカウント") } footer: { if user == nil { Text("ログインが必要です。") } }
             .disabled(user == nil || busy)
             if let user, !user.accountLinks.isEmpty || (!user.twitterAccounts.isEmpty && !user.blueskyAccounts.isEmpty) {
                 Section {
@@ -190,7 +180,7 @@ struct SocialSettingsScreen: View {
                         } label: { Text("@\(l.twitterAccount.screenName)"); Text("@\(l.blueskyAccount.handle)") }
                     }
                     Button("アカウントを組にする…", systemImage: "link") { links = true }
-                } header: { Text("同時に投稿するアカウントの組") } footer: { Text("組にすると、視聴中の投稿を Twitter と Bluesky の両方に送れます。") }
+                } header: { Text("同時に投稿するアカウントの組") }
                 .disabled(busy)
             }
             Section("ハッシュタグ") {
@@ -201,9 +191,7 @@ struct SocialSettingsScreen: View {
             Section {
                 OptionPicker("Twitter", $s.synced.twitterReplyThreadMode)
                 OptionPicker("Bluesky", $s.synced.blueskyReplyThreadMode)
-            } header: { Text("リプライツリー実況") } footer: {
-                Text("投稿を、直前の自分の投稿への返信としてつなげます。Twitter の 1 日の投稿数の上限にかかりにくくなり、番組ごとに投稿がまとまります。1 日の区切りは朝 4 時です。")
-            }
+            } header: { Text("リプライツリー実況") }
             Section("視聴画面") {
                 OptionPicker("最初に開くタブ", $s.synced.twitterTab)
                 Toggle("投稿したらパネルを閉じる", isOn: $s.synced.foldsPanelAfterTweet)
@@ -261,14 +249,14 @@ private struct SocialLoginSheet: View {
                         TextField("または、内容を貼り付け", text: $cookies, axis: .vertical).lineLimit(4...8).font(.caption.monospaced())
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
                     } footer: {
-                        Text("パソコンのブラウザーで Twitter にログインし、拡張機能「Get cookies.txt LOCALLY」などで x.com の Cookie を書き出してください。Cookie はログイン情報と同じです。ほかの人に渡さないでください。")
+                        Text("PC の拡張機能「Get cookies.txt LOCALLY」などで、x.com の Cookie を書き出してください。")
                     }
                 } else {
                     Section {
                         TextField("ハンドル (例: name.bsky.social)", text: $handle)
                             .textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
                         SecureField("アプリパスワード", text: $password).textContentType(.password)
-                    } footer: { Text("アプリパスワードは、Bluesky の「設定」→「プライバシーとセキュリティ」で作れます。") }
+                    } footer: { Text("Bluesky の「設定」→「プライバシーとセキュリティ」で作れます。") }
                 }
                 if let error { Section { Text(error).foregroundStyle(.red) } }
             }

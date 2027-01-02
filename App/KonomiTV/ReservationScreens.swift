@@ -10,8 +10,7 @@ struct ReservationsScreen: View {
     var body: some View {
         Group {
             if !model.isEDCB && mode != 2 {
-                ContentUnavailableView("録画予約は EDCB バックエンドで使えます", systemImage: "record.circle",
-                                       description: Text("サーバーのバックエンドが Mirakurun のときは、予約の一覧と自動予約を使えません。"))
+                ContentUnavailableView("録画予約には EDCB バックエンドが必要です", systemImage: "record.circle")
             } else {
                 switch mode {
                 case 1: ConditionsList()
@@ -38,7 +37,7 @@ struct ReservationsScreen: View {
                 }
             }
         }
-        .accountToolbar()
+        .menuToolbar()
         .sheet(isPresented: $addsCondition) {
             NavigationStack { ConditionEditor(condition: nil).withRoutes() }
         }
@@ -80,7 +79,7 @@ struct ReservationList: View {
             }
             .overlay {
                 if items.isEmpty {
-                    ContentUnavailableView("録画予約はありません", systemImage: "record.circle", description: Text("番組表や番組検索から予約できます。"))
+                    ContentUnavailableView("録画予約はありません", systemImage: "record.circle", description: Text("番組表から予約できます。"))
                 }
             }
         }
@@ -203,7 +202,7 @@ struct ReservationDetailScreen: View {
                                         isPresented: $confirmsDelete, titleVisibility: .visible) {
                         Button(reservation.isRecordingInProgress ? "録画を停止" : "予約を削除", role: .destructive) { Task { await delete() } }
                     } message: {
-                        if reservation.isRecordingInProgress { Text("ここまでの録画ファイルは残りますが、残りの期間の録画は中断されます。") }
+                        if reservation.isRecordingInProgress { Text("ここまでの録画は残ります。") }
                     }
                     .frame(maxWidth: .infinity)
             } footer: {
@@ -254,19 +253,17 @@ struct RecordSettingsSections: View {
                 Menu("プリセットから読み込む…") {
                     ForEach(list) { p in Button(p.name) { settings = p.recordSettings } }
                 }
-            } footer: { Text("EDCB の録画設定プリセットの値を入れます。プリセットの追加や変更は EpgTimer で行います。") }
+            }
         }
         Section {
             Toggle("予約を有効にする", isOn: $settings.isEnabled)
             Stepper(value: $settings.priority, in: 1...5) { LabeledContent("優先度", value: "\(settings.priority)") }
-        } footer: {
-            Text("放送時間が重なってチューナーが足りないときは、優先度の高い予約から録画します。")
         }
         Section {
             field("フォルダ", folderBinding)
             field("ファイル名", fileNameBinding)
         } header: { Text("保存先") } footer: {
-            Text("空欄なら EDCB の既定の設定を使います。ファイル名には $Title$ などのマクロを使えます。")
+            Text("空欄なら EDCB の既定の設定を使います。")
         }
         Section("録画する時間") {
             Toggle(isOn: Binding(get: { settings.recordingStartMargin == nil }, set: {

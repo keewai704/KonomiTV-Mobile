@@ -135,7 +135,7 @@ struct MyListScreen: View {
         .overlay {
             if items.isEmpty {
                 ContentUnavailableView("マイリストは空です", systemImage: "star",
-                                       description: Text("録画番組やシリーズを長押しして「マイリストに追加」を選ぶと、ここに並びます。"))
+                                       description: Text("録画番組を長押しして追加できます。"))
             } else if entries == nil { ProgressView().controlSize(.large) }
         }
         .navigationTitle("マイリスト")
@@ -189,8 +189,7 @@ struct HistoryScreen: View {
         .listStyle(.plain)
         .overlay {
             if ids.isEmpty {
-                ContentUnavailableView("視聴履歴はありません", systemImage: "clock.arrow.circlepath",
-                                       description: Text("録画番組を再生すると、ここに表示されます。"))
+                ContentUnavailableView("視聴履歴はありません", systemImage: "clock.arrow.circlepath")
             } else if !loaded { ProgressView().controlSize(.large) }
         }
         .navigationTitle("視聴履歴")
@@ -269,8 +268,7 @@ struct SearchScreen: View {
             else if let error { ContentUnavailableView("検索できませんでした", systemImage: "exclamationmark.triangle", description: Text(error)) }
             else if scope == 0 ? videos?.isEmpty == true : programs?.isEmpty == true { ContentUnavailableView.search(text: query) }
             else if (scope == 0 ? videos == nil : programs == nil), recents.isEmpty || !query.isEmpty {
-                ContentUnavailableView("録画番組と番組表を検索", systemImage: "magnifyingglass",
-                                       description: Text("番組名や出演者で探せます。"))
+                ContentUnavailableView("録画番組と番組表を検索", systemImage: "magnifyingglass")
             }
         }
         .navigationTitle("検索")
@@ -443,8 +441,7 @@ struct OfflineScreen: View {
         }
         .overlay {
             if store.items.isEmpty {
-                ContentUnavailableView("オフライン保存した番組はありません", systemImage: "arrow.down.circle",
-                                       description: Text("録画番組の「オフライン」を押すと、通信なしで見られるように保存します。"))
+                ContentUnavailableView("オフライン保存した番組はありません", systemImage: "arrow.down.circle")
             }
         }
         .navigationTitle("オフライン保存")
@@ -456,9 +453,8 @@ struct OfflineScreen: View {
 
     private var footer: String {
         let used = "使用中 \(Format.bytes(store.totalBytes))"
-        guard store.items.contains(where: { $0.state == .waiting || $0.state == .downloading }) else { return used }
-        return used + "\n" + (store.continuesInBackground ? "アプリを離れても保存は続きます。進み具合は\(OfflineVideoStore.progressPlace)で確かめられます。"
-                              : "保存が終わるまで、アプリを開いたままにしてください。")
+        guard !store.continuesInBackground, store.items.contains(where: { $0.state == .waiting || $0.state == .downloading }) else { return used }
+        return used + "\n保存が終わるまで、アプリを開いておいてください。"
     }
 
     private func rowButton(_ label: String, _ symbol: String, action: @escaping () -> Void) -> some View {

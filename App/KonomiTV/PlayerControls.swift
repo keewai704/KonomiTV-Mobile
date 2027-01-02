@@ -15,7 +15,7 @@ struct PlayerSurface: View {
     @State private var showsCrop = false
     @State private var hideTask: Task<Void, Never>?
     @State private var scrub: Double?
-    @State private var wide = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var tiles = SeekTiles()
 
     private var player: VLCPlayer { session.player }
@@ -93,7 +93,6 @@ struct PlayerSurface: View {
                 .offset(x: geo.size.width * r.minX, y: geo.size.height * r.minY)
                 .onChange(of: geo.size, initial: true) { _, size in
                     session.surfaceSize = size
-                    wide = size.width > 600
                     bml.resize(size)
                 }
         }
@@ -189,8 +188,10 @@ struct PlayerSurface: View {
     }
 
     private var transport: some View {
-        let main: CGFloat = wide ? 76 : 60, side: CGFloat = wide ? 56 : 46
-        return HStack(spacing: wide ? 40 : 28) {
+        // パネルを開け閉めしても大きさを変えない
+        let large = sizeClass == .regular
+        let main: CGFloat = large ? 76 : 60, side: CGFloat = large ? 56 : 46
+        return HStack(spacing: large ? 40 : 28) {
             if session.isLive {
                 transportButton("chevron.up", "前のチャンネル", size: side) { session.stepChannel(settings.synced.reversesChannelUpDown ? 1 : -1) }
                     .disabled(session.siblings.count < 2)
@@ -470,8 +471,6 @@ struct ScreenCropSheet: View {
             Form {
                 Section {
                     Toggle("L 字画面を切り取る", isOn: $settings.local.crop.enabled)
-                } footer: {
-                    Text("災害情報などで映像が小さくなっているとき、映像の部分だけを拡大して表示します。")
                 }
                 Section {
                     slider("拡大率", $settings.local.crop.zoom, 100...200)

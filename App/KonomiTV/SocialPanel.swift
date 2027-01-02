@@ -14,9 +14,8 @@ struct SocialPanel: View {
         if accounts.isEmpty {
             ContentUnavailableView {
                 Label("アカウントが連携されていません", systemImage: "at")
-            } description: {
-                Text(model.user == nil ? "KonomiTV にログインして Twitter か Bluesky のアカウントを連携すると、ここで検索や投稿ができます。"
-                                       : "設定の「Twitter / Bluesky」で連携すると、ここで検索や投稿ができます。")
+            } actions: {
+                Button("設定を開く") { model.showsAccount = true }.buttonStyle(.bordered)
             }
         } else {
             let account = accounts.first { $0.id == settings.local.socialAccount } ?? accounts[0]
@@ -454,7 +453,7 @@ private struct CapturePicker: View {
         .overlay {
             if session.captures.isEmpty {
                 ContentUnavailableView("キャプチャがありません", systemImage: "camera",
-                                       description: Text("映像の上のカメラのボタンで撮ると、ここから投稿に添付できます。"))
+                                       description: Text("映像の上のカメラのボタンで撮れます。"))
             }
         }
     }
