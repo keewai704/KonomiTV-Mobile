@@ -108,7 +108,7 @@ struct RecordedStreamRemuxerTests {
     }
 
     /// 音声が 3 区切り分まとめて先頭に届いても、映像に合わせて割り振る。
-    @Test(arguments: [Int64(900_000), (1 << 33) - 100_000])
+    @Test(arguments: [900_000, 8_589_834_592] as [Int64])
     func spreadsAudioOverSegments(base: Int64) {
         var m = RecordedStreamRemuxer()
         let length: Int64 = 60  // 2 秒分
