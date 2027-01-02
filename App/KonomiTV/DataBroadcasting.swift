@@ -5,7 +5,7 @@ import WebKit
 
 /// データ放送 (web-bml を WKWebView で動かす)。ページとの橋渡しと状態を持つ。
 @Observable
-final class DataBroadcasting: NSObject, WKScriptMessageHandler {
+final class DataBroadcasting: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     enum State: String { case off, loading, ready, visible, invisible, unavailable, error }
 
     private(set) var state: State = .off
@@ -15,11 +15,24 @@ final class DataBroadcasting: NSObject, WKScriptMessageHandler {
     private(set) var errorMessage: String?
 
     @ObservationIgnored private(set) var webView: WKWebView?
+    /// d ボタンを押してから画面が出るまで。
+    private(set) var isOpening = false
+    /// 押し直しても画面が出なかった。
+    private(set) var gaveUp = false
+    @ObservationIgnored private var opening: Task<Void, Never>?
+    @ObservationIgnored private var size = CGSize.zero
     @ObservationIgnored private var handler: BMLSchemeHandler?
+    /// 放送波から読んだ現在の番組の event_id が届いたときに呼ぶ。
+    @ObservationIgnored var onPresentEvent: ((Int) -> Void)?
+
+    /// データ放送が受信機に書き込んだデータ (NVRAM)。
+    private static let storageKey = "bmlStorage"
+    static func clearStorage() { UserDefaults.standard.removeObject(forKey: storageKey) }
 
     static let scheme = "konomitv-bml"
 
-    func start(channel: Channel, quality: String, client: APIClient) {
+    /// `shows` なら、読み込めたら画面を出すところまで進める。
+    func start(channel: Channel, quality: String, client: APIClient, settings: LocalSettings, shows: Bool) {
         stop()
         let handler = BMLSchemeHandler(client: client)
         self.handler = handler
@@ -31,7 +44,9 @@ final class DataBroadcasting: NSObject, WKScriptMessageHandler {
             "channelId": channel.displayChannelID, "channelName": channel.name,
             "networkId": channel.networkID, "serviceId": channel.serviceID,
             "quality": quality, "apiBase": "\(Self.scheme)://app/api",
-            "internetAccess": false, "receiverInfo": [String: String](),
+            "internetAccess": settings.dataBroadcastingInternet,
+            "receiverInfo": DataBroadcastingArea.receiverInfo(zipCode: settings.zipCode, prefecture: settings.prefecture),
+            "storage": UserDefaults.standard.dictionary(forKey: Self.storageKey) as? [String: String] ?? [:],
         ]
         let json = (try? JSONSerialization.data(withJSONObject: page)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
         config.userContentController.addUserScript(WKUserScript(source: "window.__KonomiBMLConfig = \(json);",
@@ -42,17 +57,52 @@ final class DataBroadcasting: NSObject, WKScriptMessageHandler {
         web.scrollView.isScrollEnabled = false
         web.scrollView.contentInsetAdjustmentBehavior = .never
         web.isUserInteractionEnabled = false
+        web.navigationDelegate = self
         webView = web
         state = .loading
+        if shows { beginOpening() }
         web.load(URLRequest(url: URL(string: "\(Self.scheme)://app/index.html")!))
     }
 
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        let page = size.width > 0 ? "{pageSize: {width: \(Int(size.width)), height: \(Int(size.height))}}" : ""
+        call("KonomiBML.start(\(page))")
+    }
+
+    /// ページのプロセスが終わらされたら、もう一度 d で始め直せるようにする。
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard webView === self.webView else { return }
+        finishOpening()
+        videoRect = nil
+        state = .error
+    }
+
+    /// 出るまでの d の押し直しはページ (KonomiBML.show) がする。ここでは、いつまでも出ないときにやめる。
+    private func beginOpening() {
+        isOpening = true
+        opening = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(180))
+            guard let self, !Task.isCancelled else { return }
+            self.stop()
+            self.gaveUp = true
+        }
+    }
+
+    private func finishOpening() {
+        opening?.cancel()
+        opening = nil
+        isOpening = false
+    }
+
     func stop() {
+        finishOpening()
+        gaveUp = false
         webView?.evaluateJavaScript("window.KonomiBML && KonomiBML.stop()")
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "bml")
         webView = nil
         handler = nil
         state = .off
+        errorMessage = nil
         videoRect = nil
         enabledKeys = ["d"]
     }
@@ -66,6 +116,7 @@ final class DataBroadcasting: NSObject, WKScriptMessageHandler {
 
     func resize(_ size: CGSize) {
         guard size.width > 0 else { return }
+        self.size = size
         call("KonomiBML.resize(\(Int(size.width)), \(Int(size.height)))")
     }
 
@@ -77,7 +128,14 @@ final class DataBroadcasting: NSObject, WKScriptMessageHandler {
         guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
         switch type {
         case "state":
-            if let s = (body["state"] as? String).flatMap(State.init(rawValue:)) { state = s }
+            if let s = (body["state"] as? String).flatMap(State.init(rawValue:)) {
+                state = s
+                switch s {
+                case .ready, .invisible: if isOpening { call("KonomiBML.show()") }
+                case .visible, .unavailable, .error: finishOpening()
+                case .off, .loading: break
+                }
+            }
         case "usedKeys":
             enabledKeys = Set(body["keys"] as? [String] ?? ["d"])
         case "videoRect":
@@ -87,6 +145,15 @@ final class DataBroadcasting: NSObject, WKScriptMessageHandler {
                                    width: (r["width"] ?? pw) / pw, height: (r["height"] ?? ph) / ph)
             } else {
                 videoRect = nil
+            }
+        case "storage":
+            guard let key = body["key"] as? String else { return }
+            var saved = UserDefaults.standard.dictionary(forKey: Self.storageKey) ?? [:]
+            saved[key] = body["value"] as? String
+            UserDefaults.standard.set(saved, forKey: Self.storageKey)
+        case "programPF":
+            if body["presentOrFollowing"] as? String == "Present", let p = body["program"] as? [String: Any], let id = p["event_id"] as? Int {
+                onPresentEvent?(id)
             }
         case "error":
             errorMessage = [body["title"] as? String, body["message"] as? String].compactMap { $0 }.joined(separator: "\n")
@@ -108,25 +175,32 @@ private final class WeakMessageHandler: NSObject, WKScriptMessageHandler {
 /// `konomitv-bml://app/...` を返す。ページのファイルはアプリ内から、`/api/...` はサーバーへ中継する。
 final class BMLSchemeHandler: NSObject, WKURLSchemeHandler {
     private let client: APIClient
-    private var running: [ObjectIdentifier: Task<Void, Never>] = [:]
+    private var running: [ObjectIdentifier: BMLRelay] = [:]
 
     init(client: APIClient) { self.client = client }
 
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
         guard let url = task.request.url else { return }
-        let id = ObjectIdentifier(task)
-        let box = SchemeTaskBox(task)
-        if url.path.hasPrefix("/api/") {
-            var c = URLComponents(url: client.baseURL.appending(path: String(url.path.dropFirst())), resolvingAgainstBaseURL: false)!
-            c.query = url.query
-            var r = URLRequest(url: c.url!)
+        // パスに URL を含む API があるので、つなぎ直しても符号化を変えない
+        let path = url.path(percentEncoded: true)
+        if path.hasPrefix("/api/") {
+            let base = client.baseURL.absoluteString.hasSuffix("/") ? String(client.baseURL.absoluteString.dropLast()) : client.baseURL.absoluteString
+            guard let target = URL(string: base + path + (url.query(percentEncoded: true).map { "?\($0)" } ?? "")) else {
+                task.didFailWithError(URLError(.badURL))
+                return
+            }
+            var r = URLRequest(url: target)
             r.httpMethod = task.request.httpMethod ?? "GET"
-            r.httpBody = task.request.httpBody
+            r.httpBody = task.request.httpBody ?? task.request.httpBodyStream.map(Self.read)
             r.timeoutInterval = 3600
+            if let type = task.request.value(forHTTPHeaderField: "Content-Type") { r.setValue(type, forHTTPHeaderField: "Content-Type") }
             if let t = client.token { r.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
-            running[id] = Task.detached { await Self.relay(r, to: box) }
+            let id = ObjectIdentifier(task)
+            let relay = BMLRelay(task) { [weak self] in self?.running[id] = nil }
+            running[id] = relay
+            relay.start(r)
         } else {
-            let name = url.path == "/" ? "index.html" : String(url.path.dropFirst())
+            let name = path == "/" ? "index.html" : String(path.dropFirst())
             guard let root = Bundle.main.url(forResource: "BML", withExtension: nil),
                   let data = try? Data(contentsOf: root.appending(path: name)) else {
                 task.didFailWithError(URLError(.fileDoesNotExist))
@@ -140,29 +214,17 @@ final class BMLSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 
     func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
-        let id = ObjectIdentifier(task)
-        running[id]?.cancel()
-        running[id] = nil
+        running.removeValue(forKey: ObjectIdentifier(task))?.cancel()
     }
 
-    /// ストリーム (PSI/SI アーカイブデータ) は届いたそばからページに渡す。
-    private nonisolated static func relay(_ request: URLRequest, to box: SchemeTaskBox) async {
-        do {
-            let (bytes, response) = try await URLSession.shared.bytes(for: request)
-            await box.respond(response, pageURL: request.url!)
-            var buffer = Data()
-            buffer.reserveCapacity(64 << 10)
-            for try await b in bytes {
-                buffer.append(b)
-                if buffer.count >= 64 << 10 {
-                    await box.receive(buffer)
-                    buffer.removeAll(keepingCapacity: true)
-                }
-            }
-            if !buffer.isEmpty { await box.receive(buffer) }
-            await box.finish(nil)
-        } catch {
-            await box.finish(error)
+    private static func read(_ stream: InputStream) -> Data {
+        stream.open()
+        defer { stream.close() }
+        var out = Data(), buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let n = stream.read(&buffer, maxLength: buffer.count)
+            if n <= 0 { return out }
+            out.append(contentsOf: buffer[..<n])
         }
     }
 
@@ -178,29 +240,66 @@ final class BMLSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 }
 
-/// WKURLSchemeTask はメインスレッドでだけ触る。止められたタスクには何も送らない。
-final class SchemeTaskBox: @unchecked Sendable {
+/// サーバーの応答を、届いたそばからページに渡す (PSI/SI アーカイブデータは終わりのないストリーム)。
+/// WKURLSchemeTask はメインスレッドでだけ触り、止められたあとは何も送らない (送ると例外になる)。
+private final class BMLRelay: NSObject {
     private let task: any WKURLSchemeTask
+    private let onFinish: () -> Void
+    private var session: URLSession?
     private var done = false
-    init(_ task: any WKURLSchemeTask) { self.task = task }
 
-    func respond(_ response: URLResponse, pageURL: URL) {
-        guard !done, !Task.isCancelled else { return }
+    init(_ task: any WKURLSchemeTask, onFinish: @escaping () -> Void) {
+        self.task = task
+        self.onFinish = onFinish
+    }
+
+    func start(_ request: URLRequest) {
+        let s = URLSession(configuration: .ephemeral, delegate: Receiver(self), delegateQueue: .main)
+        session = s
+        s.dataTask(with: request).resume()
+    }
+
+    func cancel() {
+        done = true
+        session?.invalidateAndCancel()
+    }
+
+    private func respond(_ response: URLResponse) {
+        guard !done, let url = task.request.url else { return }
         let http = response as? HTTPURLResponse
-        task.didReceive(HTTPURLResponse(url: task.request.url ?? pageURL, statusCode: http?.statusCode ?? 200,
-                                        httpVersion: "HTTP/1.1",
-                                        headerFields: ["Content-Type": http?.value(forHTTPHeaderField: "Content-Type") ?? "application/octet-stream"])!)
+        task.didReceive(HTTPURLResponse(
+            url: url, statusCode: http?.statusCode ?? 200, httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": http?.value(forHTTPHeaderField: "Content-Type") ?? "application/octet-stream"])!)
     }
 
-    func receive(_ data: Data) {
-        guard !done else { return }
-        task.didReceive(data)
-    }
+    private func receive(_ data: Data) { if !done { task.didReceive(data) } }
 
-    func finish(_ error: Error?) {
+    private func finish(_ error: Error?) {
+        session?.finishTasksAndInvalidate()
         guard !done else { return }
         done = true
-        if let error, !(error is CancellationError) { task.didFailWithError(error) } else { task.didFinish() }
+        if let error { task.didFailWithError(error) } else { task.didFinish() }
+        onFinish()
+    }
+
+    /// URLSession はデリゲートを強く持つので、中継とは別の物にして循環させない。delegateQueue は main。
+    private nonisolated final class Receiver: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        private weak var relay: BMLRelay?
+        init(_ relay: BMLRelay) { self.relay = relay }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                        completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+            MainActor.assumeIsolated { relay?.respond(response) }
+            completionHandler(.allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            MainActor.assumeIsolated { relay?.receive(data) }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+            MainActor.assumeIsolated { relay?.finish(error) }
+        }
     }
 }
 
@@ -224,19 +323,39 @@ struct DataBroadcastingLayer: UIViewRepresentable {
 }
 
 /// データ放送のリモコン。
-struct RemoteControlSheet: View {
+struct RemoteControlPanel: View {
     let controller: DataBroadcasting
+    let close: () -> Void
 
     private let colors: [(String, Color, String)] = [("blue", .blue, "青"), ("red", .red, "赤"), ("green", .green, "緑"), ("yellow", .yellow, "黄")]
 
     var body: some View {
-        VStack(spacing: 18) {
-            HStack(spacing: 12) {
-                key("d", Text("d").font(.title3.bold()), label: "データ")
-                key("back", Image(systemName: "arrow.uturn.backward"), label: "戻る")
+        VStack(spacing: 0) {
+            HStack {
+                Text("リモコン").font(.headline)
+                Spacer()
+                Button(action: close) { Image(systemName: "xmark").font(.body.weight(.semibold)).frame(width: 44, height: 44).contentShape(.rect) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("リモコンを閉じる")
             }
+            .padding(.leading)
+            .frame(minHeight: 50)
+            Divider()
+            // 横向きの iPhone のように低い画面では、はみ出した分をスクロールで見せる
+            ScrollView { keys.frame(maxWidth: .infinity) }
+                .scrollBounceBehavior(.basedOnSize)
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+    }
+
+    private var keys: some View {
+        VStack(spacing: 18) {
             Grid(horizontalSpacing: 10, verticalSpacing: 10) {
-                GridRow { Color.clear.frame(width: 1, height: 1); key("up", Image(systemName: "chevron.up"), label: "上"); Color.clear.frame(width: 1, height: 1) }
+                GridRow {
+                    key("d", Text("d").font(.title3.bold()), label: "データ")
+                    key("up", Image(systemName: "chevron.up"), label: "上")
+                    key("back", Image(systemName: "arrow.uturn.backward"), label: "戻る")
+                }
                 GridRow {
                     key("left", Image(systemName: "chevron.left"), label: "左")
                     key("enter", Text("決定").font(.callout.bold()), label: "決定")
@@ -247,7 +366,7 @@ struct RemoteControlSheet: View {
             HStack(spacing: 10) {
                 ForEach(colors, id: \.0) { name, color, label in
                     Button { controller.press(name) } label: {
-                        Capsule().fill(color).frame(width: 56, height: 28)
+                        Capsule().fill(color).frame(width: 40, height: 28)
                     }
                     .disabled(!controller.enabledKeys.contains(name))
                     .accessibilityLabel(label)
@@ -265,13 +384,13 @@ struct RemoteControlSheet: View {
             }
         }
         .buttonStyle(.glass)
-        .padding()
-        .presentationDetents([.medium])
-        .presentationBackgroundInteraction(.enabled)
+        .tint(.primary)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 20)
     }
 
     private func key<L: View>(_ name: String, _ content: L, label: String) -> some View {
-        Button { controller.press(name) } label: { content.frame(width: 44, height: 32) }
+        Button { controller.press(name) } label: { content.frame(width: 40, height: 32) }
             .disabled(!controller.enabledKeys.contains(name))
             .accessibilityLabel(label)
     }

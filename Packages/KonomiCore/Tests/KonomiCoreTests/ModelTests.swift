@@ -72,3 +72,15 @@ private func fixture(_ name: String) throws -> Data {
     #expect(text.contains("filename=\"a.jpg\""))
     #expect(m.contentType.hasPrefix("multipart/form-data; boundary="))
 }
+
+@Test func parsesServerDates() throws {
+    let style = Date.ISO8601FormatStyle()
+    for s in ["1970-01-01T00:00:00Z", "2000-02-29T23:59:59+09:00", "2024-03-01T00:00:00+09:00", "2026-12-31T04:00:00-05:30", "2027-01-02T04:00:00+09:00"] {
+        #expect(ServerDate.parse(s) == (try style.parse(s)))
+    }
+    let base = try #require(ServerDate.parse("2027-01-02T04:00:00+09:00"))
+    let fraction = try #require(ServerDate.parse("2027-01-02T04:00:00.250000+09:00"))
+    #expect(abs(fraction.timeIntervalSince(base) - 0.25) < 0.001)
+    #expect(ServerDate.parse("2027-13-02T04:00:00+09:00") == nil)
+    #expect(ServerDate.parse("") == nil)
+}

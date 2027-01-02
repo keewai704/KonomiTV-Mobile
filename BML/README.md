@@ -69,6 +69,7 @@ npm run typecheck      # tsc --noEmit
 | `KonomiBML.stop()` | BML ブラウザとストリームを終了する |
 | `KonomiBML.key(name, down)` | リモコンのキー (ARIB キーコード) を送る |
 | `KonomiBML.setVisible(bool)` / `toggle()` | データ放送画面の表示/非表示 |
+| `KonomiBML.show()` | 画面が出るまで d ボタンを押し直す (前の押下の処理が終わるのを待つ) |
 | `KonomiBML.resize(width, height)` | ページの大きさ (CSS px) の変更 |
 
 ページは `window.webkit.messageHandlers.bml.postMessage()` で次のメッセージを

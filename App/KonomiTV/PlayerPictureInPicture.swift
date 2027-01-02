@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import ObjectiveC
 import UIKit
@@ -240,6 +241,54 @@ nonisolated final class PlayerPictureInPictureMediaController: NSObject, @unchec
 final class PlayerDrawableView: UIView, PlayerPictureInPictureDrawable {
     /// Shared with libVLC's PiP window controller.
     let pipMedia = PlayerPictureInPictureMediaController()
+
+    private var lastPicture: Int?
+
+    private var displayLayer: AVSampleBufferDisplayLayer? {
+        func find(_ layer: CALayer) -> AVSampleBufferDisplayLayer? {
+            if let l = layer as? AVSampleBufferDisplayLayer { return l }
+            for l in layer.sublayers ?? [] { if let found = find(l) { return found } }
+            return nil
+        }
+        return find(layer)
+    }
+
+    /// Drops the pictures that wait in the display layer.
+    ///
+    /// libVLC stamps each picture with its display time and never flushes the
+    /// layer. A picture stamped far ahead (pausing right after a seek does
+    /// that) holds back every later one: the clock and the sound go on while
+    /// the picture stands still. The picture on screen stays.
+    func flushPictures() {
+        guard let layer = displayLayer else { return }
+        // libVLC enqueues under the same lock.
+        objc_sync_enter(layer)
+        layer.sampleBufferRenderer.flush()
+        objc_sync_exit(layer)
+    }
+
+    /// Call every few seconds while playing. Flushes when the picture on
+    /// screen has not changed since the last call; harmless on a still scene.
+    func flushIfFrozen() {
+        let picture = displayLayer?.sampleBufferRenderer.displayedPixelBuffer().map { Self.digest($0) }
+        if let picture, picture == lastPicture { flushPictures() }
+        lastPicture = picture
+    }
+
+    /// A hash of a sparse sample of the first plane.
+    private static func digest(_ buffer: CVPixelBuffer) -> Int {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        let planar = CVPixelBufferIsPlanar(buffer)
+        guard let base = planar ? CVPixelBufferGetBaseAddressOfPlane(buffer, 0) : CVPixelBufferGetBaseAddress(buffer) else { return 0 }
+        let stride = planar ? CVPixelBufferGetBytesPerRowOfPlane(buffer, 0) : CVPixelBufferGetBytesPerRow(buffer)
+        let length = stride * CVPixelBufferGetHeight(buffer)
+        var hasher = Hasher()
+        for i in Swift.stride(from: 0, to: length, by: max(1, length / 4999)) {
+            hasher.combine(base.load(fromByteOffset: i, as: UInt8.self))
+        }
+        return hasher.finalize()
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)

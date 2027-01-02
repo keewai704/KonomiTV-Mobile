@@ -2,10 +2,9 @@
  * web-bml が使う localStorage / sessionStorage の代替。
  *
  * WKWebView のカスタムスキーム (konomitv-bml://) では localStorage が使えない
- * ことがあるため、ページの先頭でメモリ上の実装に差し替える。保存データは
- * ページの世代 (チャンネル切り替え・設定変更のたびに作り直される) の中だけ
- * 保持する。受信機情報 (郵便番号・都道府県) はネイティブが注入した値を
- * 毎回シードし直すので、チャンネルを変えても引き継がれる。
+ * ことがあるため、ページの先頭でメモリ上の実装に差し替える。NVRAM の書き込みは
+ * ネイティブに伝えて端末に保存してもらい、次にページを開くときに注入された値から
+ * 戻す。受信機情報 (郵便番号・都道府県) は設定の値を毎回シードし直す。
  */
 
 /** web-bml に渡す storagePrefix */
@@ -24,7 +23,9 @@ type StorageLike = {
   key(index: number): string | null
 }
 
-function createStorage(): StorageLike & { entries(): Map<string, string> } {
+type ChangeListener = (key: string, value: string | null) => void
+
+function createStorage(onChange: ChangeListener = () => {}): StorageLike & { entries(): Map<string, string> } {
   const entries = new Map<string, string>()
   return {
     entries: () => entries,
@@ -36,9 +37,11 @@ function createStorage(): StorageLike & { entries(): Map<string, string> } {
     },
     setItem(key: string, value: string): void {
       entries.set(String(key), String(value))
+      onChange(String(key), String(value))
     },
     removeItem(key: string): void {
       entries.delete(key)
+      onChange(key, null)
     },
     clear(): void {
       entries.clear()
@@ -50,7 +53,13 @@ function createStorage(): StorageLike & { entries(): Map<string, string> } {
   }
 }
 
-const memoryLocalStorage = createStorage()
+let persist: ChangeListener = () => {}
+const memoryLocalStorage = createStorage((key, value) => {
+  // 受信機情報はネイティブの設定が持つので、保存データには含めない
+  if (key.startsWith(`${STORAGE_PREFIX}${NVRAM_PREFIX}`) && !key.startsWith(RECEIVER_INFO_KEY_PREFIX)) {
+    persist(key, value)
+  }
+})
 const memorySessionStorage = createStorage()
 
 /** localStorage / sessionStorage をメモリ上の実装に差し替える。 */
@@ -81,6 +90,14 @@ export function seedReceiverInfo(receiverInfo: { [name: string]: string }): void
   for (const [name, value] of Object.entries(receiverInfo)) {
     memoryLocalStorage.setItem(`${RECEIVER_INFO_KEY_PREFIX}${name}`, value)
   }
+}
+
+/** 端末に保存した NVRAM を戻し、以後の書き込みを `listener` に伝える。 */
+export function restoreStorage(saved: { [key: string]: string }, listener: ChangeListener): void {
+  for (const [key, value] of Object.entries(saved)) {
+    memoryLocalStorage.entries().set(key, value)
+  }
+  persist = listener
 }
 
 /** データ放送の保存データ (NVRAM と localStorage) をすべて消す。 */

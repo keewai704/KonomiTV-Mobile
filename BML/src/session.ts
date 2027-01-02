@@ -16,7 +16,7 @@ import type { PageSize } from './bridge.ts'
 import { buildProgramPF } from './program.ts'
 import type { EITSection } from './program.ts'
 import { PSIArchivedDataParser, TSPacketWriter } from './psi.ts'
-import { NVRAM_PREFIX, seedReceiverInfo, STORAGE_PREFIX } from './storage.ts'
+import { NVRAM_PREFIX, restoreStorage, seedReceiverInfo, STORAGE_PREFIX } from './storage.ts'
 
 /** BML 用フォント (Web 版と同じ) */
 const ROUND_GOTHIC: BMLBrowserFontFace = {
@@ -42,6 +42,8 @@ export type BMLPageConfig = {
   internetAccess: boolean
   /** 受信機情報 (web-bml の NVRAM に書く base64 の値) */
   receiverInfo: { [name: string]: string }
+  /** 端末に保存した NVRAM */
+  storage?: { [key: string]: string }
   /** ページの CSS px での大きさ (省略時はウィンドウの大きさ) */
   pageSize?: PageSize
 }
@@ -103,6 +105,8 @@ export class DataBroadcastingSession {
   private isBrowserLoaded = false
   /** stop() 済みか (止めたページからネイティブへ報告しない) */
   private isStopped = false
+  /** show() の押し直しのタイマー */
+  private showTimer: ReturnType<typeof setInterval> | null = null
   private greg: string[] = new Array(64).fill('')
 
   constructor(config: BMLPageConfig, bridge: Bridge = new Bridge()) {
@@ -122,6 +126,7 @@ export class DataBroadcastingSession {
     this.lastReportedDroppedChunks = 0
     this.setState('loading')
     try {
+      restoreStorage(this.config.storage ?? {}, (key, value) => this.bridge.storage(key, value))
       seedReceiverInfo(this.config.receiverInfo)
       this.createBrowser()
       this.applyScale()
@@ -136,6 +141,7 @@ export class DataBroadcastingSession {
 
   /** BML ブラウザとデータの取得を終了する。 */
   stop(): void {
+    this.endShow()
     this.psiRequest?.abort()
     this.psiRequest = null
     this.tsStream?.close()
@@ -180,6 +186,52 @@ export class DataBroadcastingSession {
       this.browser.content.processKeyUp(AribKeyCode.Digit0)
     }
     this.browser.content.processKeyDown(keyCode)
+  }
+
+  /**
+   * 画面が出るまで d ボタンを押し直す。
+   *
+   * 読み込んだ直後の BML は画面を隠して d ボタンを待っている。番組によっては最初の
+   * 文書が別の文書へ移るので、1 回では足りない。遅い端末で押下がたまると、出た画面を
+   * 次の押下がまた隠すので、前の押下の処理が終わるまで次を押さない。
+   */
+  show(): void {
+    if (this.showTimer != null) {
+      return
+    }
+    let pressedAt = -Infinity
+    this.showTimer = setInterval(() => {
+      if (this.isBrowserLoaded && this.lastReportedState === 'visible') {
+        this.endShow()
+        return
+      }
+      const elapsed = performance.now() - pressedAt
+      // 処理が終わったか分からない文書でも、15 秒たったら押し直す
+      if (!this.isBrowserLoaded || elapsed < 2500 || (elapsed < 15000 && this.isBusy())) {
+        return
+      }
+      pressedAt = performance.now()
+      this.key('d', true)
+      this.key('d', false)
+    }, 250)
+  }
+
+  private endShow(): void {
+    if (this.showTimer != null) {
+      clearInterval(this.showTimer)
+      this.showTimer = null
+    }
+  }
+
+  /** BML のスクリプトを実行中か、処理を待つイベントがあるか (web-bml の内部の状態を読む)。 */
+  private isBusy(): boolean {
+    const browser = this.browser as unknown as {
+      interpreter?: { isExecuting?: boolean }
+      eventQueue?: { asyncEventQueue?: unknown[], syncEventQueue?: unknown[] }
+    } | null
+    return browser?.interpreter?.isExecuting === true ||
+      (browser?.eventQueue?.asyncEventQueue?.length ?? 0) > 0 ||
+      (browser?.eventQueue?.syncEventQueue?.length ?? 0) > 0
   }
 
   /** データ放送画面の表示/非表示 (Web 版の d ボタンと同じ結果にする)。 */
@@ -419,8 +471,13 @@ export class DataBroadcastingSession {
       this.bridge.videoRect(null, this.pageSize)
       return
     }
+    // 回転の直後はビューポートがまだ前の大きさで、座標をそのまま使うと映像がずれる。
+    // BML の画面は常にページの中央にあるので、その中心からの距離で位置を決める。
+    const screen = this.scaleElement?.getBoundingClientRect()
+    const shiftX = screen == null ? 0 : this.pageSize.width / 2 - (screen.left + screen.width / 2)
+    const shiftY = screen == null ? 0 : this.pageSize.height / 2 - (screen.top + screen.height / 2)
     this.bridge.videoRect(
-      { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+      { left: rect.left + shiftX, top: rect.top + shiftY, width: rect.width, height: rect.height },
       this.pageSize,
     )
   }

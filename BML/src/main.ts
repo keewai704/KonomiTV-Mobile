@@ -8,6 +8,7 @@
  *   KonomiBML.key(name, down)   リモコンのキー (ARIB キーコード)
  *   KonomiBML.setVisible(bool)  データ放送画面の表示/非表示
  *   KonomiBML.toggle()          表示/非表示の切り替え
+ *   KonomiBML.show()            画面が出るまで d ボタンを押し直す
  *   KonomiBML.resize(w, h)      ページの大きさ (CSS px) の変更
  *
  * ネイティブへの通知はすべて window.webkit.messageHandlers.bml 経由
@@ -25,6 +26,7 @@ export type KonomiBMLAPI = {
   key: (name: string, down: boolean) => void
   setVisible: (visible: boolean) => void
   toggle: () => void
+  show: () => void
   resize: (width: number, height: number) => void
   clearStorage: () => void
 }
@@ -90,6 +92,10 @@ const api: KonomiBMLAPI = {
 
   toggle(): void {
     session?.toggle()
+  },
+
+  show(): void {
+    session?.show()
   },
 
   resize(width: number, height: number): void {

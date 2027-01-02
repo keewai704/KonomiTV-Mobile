@@ -21,9 +21,43 @@ struct CommentTests {
 
     @Test func mutesByKeywordWidthInsensitive() {
         let c = LiveComment(id: 1, text: "ＡＢＣです", userID: "u", date: .now, style: .init())
-        #expect(JikkyoProtocol.isMuted(c, keywords: ["abc"], userIDs: []))
-        #expect(JikkyoProtocol.isMuted(c, keywords: [], userIDs: ["u"]))
-        #expect(!JikkyoProtocol.isMuted(c, keywords: ["xyz"], userIDs: []))
+        var s = ClientSettings()
+        #expect(!CommentFilter(s).isMuted(c))
+        s.mutedKeywords = [MutedKeyword(match: .partial, pattern: "abc")]
+        #expect(CommentFilter(s).isMuted(c))
+        s.mutedKeywords = [MutedKeyword(match: .exact, pattern: "abc")]
+        #expect(!CommentFilter(s).isMuted(c))
+        s.mutedKeywords = [MutedKeyword(match: .regex, pattern: "^Ａ.*す$")]
+        #expect(CommentFilter(s).isMuted(c))
+        s.mutedKeywords = []
+        s.mutedUserIDs = ["u"]
+        #expect(CommentFilter(s).isMuted(c))
+    }
+
+    @Test func mutesByStyle() {
+        func comment(_ text: String, _ style: CommentStyle, premium: Int? = nil) -> LiveComment {
+            LiveComment(id: 1, text: text, userID: "u", date: .now, style: style, premium: premium)
+        }
+        var s = ClientSettings()
+        #expect(CommentFilter(s).isMuted(comment("おはよう", .init(size: .big))))
+        #expect(CommentFilter(s).isMuted(comment("/nicoad {}", .init(), premium: 3)))
+        #expect(!CommentFilter(s).isMuted(comment("おはよう", .init(color: "#F02840", position: .top))))
+        s.mutesColored = true
+        #expect(CommentFilter(s).isMuted(comment("おはよう", .init(color: "#F02840"))))
+        #expect(!CommentFilter(s).isMuted(comment("wwwwwwwwwwww", .init())))
+        s.mutesConsecutive = true
+        #expect(CommentFilter(s).isMuted(comment("wwwwwwwwwwww", .init())))
+        s.mute(comment: "おはよう")
+        s.mute(comment: "おはよう")
+        #expect(s.mutedKeywords.count == 1)
+    }
+
+    @Test func bundledPatternsCompile() {
+        for p in [CommentFilterPatterns.vulgar, CommentFilterPatterns.abusive] {
+            let d = Data(base64Encoded: p)
+            #expect(d != nil)
+            #expect((try? NSRegularExpression(pattern: String(decoding: d ?? Data(), as: UTF8.self))) != nil)
+        }
     }
 
     @Test func buildsThreadRequest() throws {

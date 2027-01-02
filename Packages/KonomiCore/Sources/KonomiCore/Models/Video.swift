@@ -104,9 +104,21 @@ public struct RecordedProgram: Codable, Sendable, Hashable, Identifiable {
     public var genres: [Genre]
     public var primaryAudioType: String?
     public var secondaryAudioType: String?
+    public var networkID: Int?
+    public var serviceID: Int?
+    public var eventID: Int?
+    public var isFree: Bool
+    public var recordingStartMargin: Double
+    public var recordingEndMargin: Double
 
     enum CodingKeys: String, CodingKey {
         case id, channel, title, subtitle, description, detail, duration, genres
+        case networkID = "network_id"
+        case serviceID = "service_id"
+        case eventID = "event_id"
+        case isFree = "is_free"
+        case recordingStartMargin = "recording_start_margin"
+        case recordingEndMargin = "recording_end_margin"
         case recordedVideo = "recorded_video"
         case isPartiallyRecorded = "is_partially_recorded"
         case seriesID = "series_id"
@@ -139,9 +151,22 @@ public struct RecordedProgram: Codable, Sendable, Hashable, Identifiable {
         genres = try c.decodeIfPresent([Genre].self, forKey: .genres) ?? []
         primaryAudioType = try c.decodeIfPresent(String.self, forKey: .primaryAudioType)
         secondaryAudioType = try c.decodeIfPresent(String.self, forKey: .secondaryAudioType)
+        networkID = try c.decodeIfPresent(Int.self, forKey: .networkID)
+        serviceID = try c.decodeIfPresent(Int.self, forKey: .serviceID)
+        eventID = try c.decodeIfPresent(Int.self, forKey: .eventID)
+        isFree = try c.decodeIfPresent(Bool.self, forKey: .isFree) ?? true
+        recordingStartMargin = try c.decodeIfPresent(Double.self, forKey: .recordingStartMargin) ?? 0
+        recordingEndMargin = try c.decodeIfPresent(Double.self, forKey: .recordingEndMargin) ?? 0
     }
 
     public var isRecording: Bool { recordedVideo.status == "Recording" }
+    public var analysisFailed: Bool { recordedVideo.status == "AnalysisFailed" }
+    /// 録画ファイルの先頭から番組の始まりまでの秒数。
+    public var startOffset: Double {
+        recordedVideo.recordingStartTime.map { startTime.timeIntervalSince($0) } ?? recordingStartMargin
+    }
+    /// 再エンコードせずに録画ファイルをそのまま再生できるか。
+    public var canPlayOriginal: Bool { !isRecording && recordedVideo.containerFormat == "MPEG-TS" }
     public var hasSecondaryAudio: Bool { recordedVideo.secondaryAudioCodec != nil }
 }
 
@@ -214,18 +239,26 @@ public struct SeriesList: Codable, Sendable {
 
 /// 録画番組の視聴画質 (サーバーの `quality` パスに渡す値)。
 public enum VideoQuality: String, Codable, Sendable, CaseIterable, Identifiable {
-    case q1080p60 = "1080p-60fps", q1080p = "1080p", q810p = "810p", q720p = "720p", q540p = "540p", q480p = "480p",
+    case original, q1080p60 = "1080p-60fps", q1080p = "1080p", q810p = "810p", q720p = "720p", q540p = "540p", q480p = "480p",
          q360p = "360p", q240p = "240p"
 
     public var id: String { rawValue }
 
+    /// オフライン保存で選べる画質 (オリジナルはサーバーが変換しないので選べない)。
+    public static let encoded = allCases.filter { $0 != .original }
+
     public var label: String {
-        self == .q1080p60 ? "1080p (60fps)" : rawValue
+        switch self {
+        case .original: "オリジナル"
+        case .q1080p60: "1080p (60fps)"
+        default: rawValue
+        }
     }
 
     /// 映像と音声を合わせたおおよそのビットレート (Mbps)。容量の見積もりに使う。
     public var approximateMbps: Double {
         switch self {
+        case .original: 16
         case .q1080p60: 9.5
         case .q1080p: 6.5
         case .q810p: 5.0
@@ -237,5 +270,27 @@ public enum VideoQuality: String, Codable, Sendable, CaseIterable, Identifiable 
         }
     }
 
-    public func path(hevc: Bool) -> String { hevc ? rawValue + "-hevc" : rawValue }
+    /// サーバーの API に渡す画質。24fps は 1080p (60fps) とは併用できない。
+    public func path(hevc: Bool, film: Bool = false) -> String {
+        guard self != .original else { return rawValue }
+        return rawValue + (hevc ? "-hevc" : "") + (film && self != .q1080p60 ? "-24fps" : "")
+    }
+
+    /// 保存したときのおおよその容量 (バイト)。
+    public func estimatedBytes(duration: Double, hevc: Bool) -> Int {
+        Int(approximateMbps * (hevc ? 0.5 : 1) * 1_000_000 / 8 * duration)
+    }
+}
+
+/// ライブストリームの状態 (`/events` の Server-Sent Events)。
+public struct LiveStreamStatus: Codable, Sendable, Equatable {
+    public enum Status: String, Codable, Sendable { case offline = "Offline", standby = "Standby", onAir = "ONAir", idling = "Idling", restart = "Restart" }
+    public var status: Status
+    public var detail: String
+    public var clientCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case status, detail
+        case clientCount = "client_count"
+    }
 }

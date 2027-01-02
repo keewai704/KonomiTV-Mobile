@@ -1,6 +1,7 @@
 import Foundation
 import KonomiCore
 import Observation
+import UIKit
 
 /// 保存した録画番組。セグメントと HLS プレイリストを番組ごとのフォルダーに置く。
 nonisolated struct OfflineItem: Codable, Identifiable, Hashable, Sendable {
@@ -13,6 +14,13 @@ nonisolated struct OfflineItem: Codable, Identifiable, Hashable, Sendable {
     var bytes: Int
     var error: String?
     var id: Int { program.id }
+
+    /// 画質の API のパスを表示用に直す (`1080p-hevc-24fps` → 1080p HEVC 24fps)。
+    var qualityLabel: String {
+        let base = VideoQuality.encoded.first { quality == $0.rawValue || quality.hasPrefix($0.rawValue + "-") }
+        return [base?.label ?? quality, quality.contains("-hevc") ? "HEVC" : nil, quality.hasSuffix("-24fps") ? "24fps" : nil]
+            .compactMap { $0 }.joined(separator: " ")
+    }
 }
 
 @Observable
@@ -39,7 +47,7 @@ final class OfflineVideoStore {
             // 前回の起動中に途切れたものは失敗として残す
             items = v.map { i in
                 var i = i
-                if i.state == .downloading || i.state == .waiting { i.state = .failed; i.error = "中断されました" }
+                if i.state == .downloading || i.state == .waiting { i.state = .failed; i.error = "途中で中断されました" }
                 return i
             }
         }
@@ -54,18 +62,50 @@ final class OfflineVideoStore {
 
     var totalBytes: Int { items.reduce(0) { $0 + $1.bytes } }
 
-    func download(_ program: RecordedProgram, client: APIClient?, quality: VideoQuality) {
+    /// アプリを離れても保存を続けられるか。最後に保存を始めたときの結果。
+    private(set) var continuesInBackground = true
+    /// 今回まとめて進めている番組。1 つずつ順に保存し、全部終わるまでを 1 つの継続タスクにする。
+    @ObservationIgnored private var batch: [Int] = []
+    @ObservationIgnored private var active: Int?
+    @ObservationIgnored private var startedAt: Date?
+    @ObservationIgnored private var client: APIClient?
+    @ObservationIgnored private lazy var background = OfflineBackgroundTask { [weak self] in self?.interruptAll() }
+
+    func download(_ program: RecordedProgram, client: APIClient?, quality: String) {
         guard let client, !items.contains(where: { $0.id == program.id && $0.state != .failed }) else { return }
         items.removeAll { $0.id == program.id }
-        items.insert(OfflineItem(program: program, quality: quality.rawValue, state: .waiting, progress: 0, bytes: 0), at: 0)
-        save()
-        start(program.id, client: client)
+        items.insert(OfflineItem(program: program, quality: quality, state: .waiting, progress: 0, bytes: 0), at: 0)
+        enqueue(program.id, client: client)
     }
 
     func retry(_ id: Int, client: APIClient?) {
-        guard let client else { return }
-        update(id) { $0.state = .waiting; $0.error = nil; $0.progress = 0 }
-        start(id, client: client)
+        guard let client, items.contains(where: { $0.id == id && $0.state == .failed }) else { return }
+        update(id) { $0.state = .waiting; $0.error = nil; $0.progress = 0; $0.bytes = 0 }
+        enqueue(id, client: client)
+    }
+
+    private func enqueue(_ id: Int, client: APIClient) {
+        self.client = client
+        batch.removeAll { $0 == id }
+        batch.append(id)
+        save()
+        startNext()
+        if let s = status { continuesInBackground = background.begin(s) }
+        report()
+    }
+
+    /// 待っている番組のうち、先に頼まれたものから始める。なければ継続タスクを終える。
+    private func startNext() {
+        guard active == nil else { return }
+        if let client, let id = batch.first(where: { id in items.contains { $0.id == id && $0.state == .waiting } }) {
+            active = id
+            startedAt = nil
+            start(id, client: client)
+        } else if !batch.isEmpty {
+            let ok = batch.allSatisfy { id in items.contains { $0.id == id && $0.state == .done } }
+            batch = []
+            background.end(success: ok)
+        }
     }
 
     private func start(_ id: Int, client: APIClient) {
@@ -76,8 +116,12 @@ final class OfflineVideoStore {
         var request = URLRequest(url: client.offlineStreamURL(id, quality: item.quality))
         request.timeoutInterval = 600
         if let t = client.token { request.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
-        let d = OfflineDownload(folder: folder, duration: item.program.recordedVideo.duration) { [weak self] event in
-            Task { @MainActor in self?.handle(id, event) }
+        let d = OfflineDownload(folder: folder, duration: item.program.recordedVideo.duration) { [weak self] download, event in
+            Task { @MainActor in
+                // 中止してすぐ同じ番組を保存し直したとき、前の通信の知らせを混ぜない
+                guard let self, self.tasks[id] === download else { return }
+                self.handle(id, event)
+            }
         }
         tasks[id] = d
         d.start(request)
@@ -86,26 +130,76 @@ final class OfflineVideoStore {
     private func handle(_ id: Int, _ event: OfflineDownload.Event) {
         switch event {
         case .started:
+            startedAt = .now
             update(id) { $0.state = .downloading }
         case .progress(let p, let bytes):
             update(id) { $0.progress = p; $0.bytes = bytes }
         case .finished(let bytes):
             update(id) { $0.state = .done; $0.progress = 1; $0.bytes = bytes }
-            tasks[id] = nil
-            save()
+            finish(id)
         case .failed(let message):
             update(id) { $0.state = .failed; $0.error = message }
-            tasks[id] = nil
-            save()
+            finish(id)
         }
+        report()
+    }
+
+    private func finish(_ id: Int) {
+        tasks[id] = nil
+        if active == id { active = nil }
+        save()
+        startNext()
     }
 
     func delete(_ id: Int) {
         tasks[id]?.cancel()
-        tasks[id] = nil
         items.removeAll { $0.id == id }
+        batch.removeAll { $0 == id }
         try? FileManager.default.removeItem(at: folder(for: id))
+        if batch.isEmpty { background.end(success: false) }
+        finish(id)
+        report()
+    }
+
+    /// Dynamic Island から中止されたか、システムが継続を打ち切った。
+    private func interruptAll() {
+        for id in batch {
+            tasks[id]?.cancel()
+            tasks[id] = nil
+            guard items.contains(where: { $0.id == id && ($0.state == .waiting || $0.state == .downloading) }) else { continue }
+            update(id) { $0.state = .failed; $0.error = "途中で中止されました"; $0.progress = 0; $0.bytes = 0 }
+            try? FileManager.default.removeItem(at: folder(for: id))
+        }
+        active = nil
+        batch = []
+        background.end(success: false)
         save()
+    }
+
+    private func report() { if let s = status { background.update(s) } }
+
+    /// Dynamic Island に出す内容。
+    private var status: OfflineBackgroundTask.Status? {
+        guard let id = active ?? batch.first, let item = items.first(where: { $0.id == id }) else { return nil }
+        let done = batch.reduce(0.0) { sum, id in
+            guard let i = items.first(where: { $0.id == id }) else { return sum }
+            return sum + (i.state == .done || i.state == .failed ? 1 : i.progress)
+        }
+        let parts = [
+            batch.count > 1 ? "\((batch.firstIndex(of: id) ?? 0) + 1)/\(batch.count) 番組目" : nil,
+            item.state == .downloading ? "\(Int(item.progress * 100))%" : "保存の準備中",
+            remainingTime(item).map { "残り約 \($0)" },
+        ]
+        return .init(title: item.program.title.withoutProgramMarks, subtitle: parts.compactMap { $0 }.joined(separator: "・"),
+                     fraction: done / Double(max(batch.count, 1)))
+    }
+
+    /// 保存の速さから見積もった残り時間。始めてすぐは当てにならないので出さない。
+    func remainingTime(_ item: OfflineItem) -> String? {
+        guard item.id == active, item.state == .downloading, item.progress > 0.02, let startedAt else { return nil }
+        let elapsed = Date.now.timeIntervalSince(startedAt)
+        guard elapsed > 10 else { return nil }
+        return Format.duration(max(60, elapsed / item.progress * (1 - item.progress)))
     }
 
     private func update(_ id: Int, _ f: (inout OfflineItem) -> Void) {
@@ -129,16 +223,17 @@ nonisolated final class OfflineDownload: NSObject, URLSessionDataDelegate, @unch
 
     private let folder: URL
     private let duration: Double
-    private let report: @Sendable (Event) -> Void
+    private let report: @Sendable (OfflineDownload, Event) -> Void
     private let lock = NSLock()
     private var parser = OfflineStreamParser()
+    private var remuxer = RecordedStreamRemuxer()
     private var file: FileHandle?
     private var elapsed = 0.0
     private var bytes = 0
     private var failed = false
     private var session: URLSession?
 
-    init(folder: URL, duration: Double, report: @escaping @Sendable (Event) -> Void) {
+    init(folder: URL, duration: Double, report: @escaping @Sendable (OfflineDownload, Event) -> Void) {
         self.folder = folder
         self.duration = max(duration, 1)
         self.report = report
@@ -161,7 +256,7 @@ nonisolated final class OfflineDownload: NSObject, URLSessionDataDelegate, @unch
             fail(http.statusCode == 409 ? "録画中の番組は保存できません。" : "サーバーがエラーを返しました (\(http.statusCode))。")
             return .cancel
         }
-        report(.started)
+        report(self, .started)
         return .allow
     }
 
@@ -174,7 +269,8 @@ nonisolated final class OfflineDownload: NSObject, URLSessionDataDelegate, @unch
                 switch e {
                 case .metadata:
                     break
-                case .segment(_, let d, let payload):
+                case .segment(let index, let d, let raw):
+                    let payload = remuxer.remux(raw, sequence: index)
                     if file == nil {
                         let url = folder.appending(path: "video.ts")
                         FileManager.default.createFile(atPath: url.path, contents: nil)
@@ -183,16 +279,16 @@ nonisolated final class OfflineDownload: NSObject, URLSessionDataDelegate, @unch
                     try file?.write(contentsOf: payload)
                     elapsed += d
                     bytes += payload.count
-                    report(.progress(min(elapsed / duration, 0.99), bytes))
+                    report(self, .progress(min(elapsed / duration, 0.99), bytes))
                 case .end:
                     try file?.close()
                     file = nil
-                    report(.finished(bytes))
+                    report(self, .finished(bytes))
                 }
             }
         } catch {
             failed = true
-            report(.failed(error.localizedDescription))
+            report(self, .failed(error.localizedDescription))
             dataTask.cancel()
         }
     }
@@ -209,6 +305,6 @@ nonisolated final class OfflineDownload: NSObject, URLSessionDataDelegate, @unch
 
     private func fail(_ message: String) {
         lock.withLock { failed = true }
-        report(.failed(message))
+        report(self, .failed(message))
     }
 }

@@ -1,5 +1,13 @@
 import Foundation
 import KonomiCore
+import Observation
+
+/// 時刻の表し方。設定を変えると、時刻を出している画面が描き直される。
+@Observable
+final class ClockStyle {
+    static let shared = ClockStyle()
+    var uses28Hour = false
+}
 
 extension Date {
     private static let tokyo = TimeZone(identifier: "Asia/Tokyo") ?? .current
@@ -12,15 +20,24 @@ extension Date {
         return d
     }
 
-    private static let hm = style("H:mm")
     private static let mdw = style("M/d(E)")
-    private static let mdwhm = style("M/d(E) H:mm")
-    private static let ymdwhm = style("yyyy/M/d(E) H:mm")
+    private static let ymdw = style("yyyy/M/d(E)")
 
-    var hourMinute: String { Self.hm.string(from: self) }
-    var monthDayWeekday: String { Self.mdw.string(from: self) }
-    var shortDateTime: String { Self.mdwhm.string(from: self) }
-    var longDateTime: String { Self.ymdwhm.string(from: self) }
+    /// 28 時間表記では、0〜3 時台を前の日の 24〜27 時台とする。
+    private var broadcastClock: (day: Date, hour: Int) {
+        ClockStyle.shared.uses28Hour && tokyoHour < 4 ? (addingTimeInterval(-86400), tokyoHour + 24) : (self, tokyoHour)
+    }
+
+    private var minuteSecond: (Int, Int) {
+        let c = Calendar.tokyo.dateComponents([.minute, .second], from: self)
+        return (c.minute ?? 0, c.second ?? 0)
+    }
+
+    var hourMinute: String { String(format: "%d:%02d", broadcastClock.hour, minuteSecond.0) }
+    var hourMinuteSecond: String { String(format: "%d:%02d:%02d", broadcastClock.hour, minuteSecond.0, minuteSecond.1) }
+    var monthDayWeekday: String { Self.mdw.string(from: broadcastClock.day) }
+    var shortDateTime: String { "\(monthDayWeekday) \(hourMinute)" }
+    var longDateTime: String { "\(Self.ymdw.string(from: broadcastClock.day)) \(hourMinute)" }
 
     /// 東京時間の時 (0–23)。
     var tokyoHour: Int { Calendar.tokyo.component(.hour, from: self) }
