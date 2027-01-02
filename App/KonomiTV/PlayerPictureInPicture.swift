@@ -270,7 +270,7 @@ final class PlayerDrawableView: UIView, PlayerPictureInPictureDrawable {
     /// Call every few seconds while playing. Flushes when the picture on
     /// screen has not changed since the last call; harmless on a still scene.
     func flushIfFrozen() {
-        let picture = displayLayer?.sampleBufferRenderer.displayedPixelBuffer().map { $0.withUnsafeBuffer { Self.digest($0) } }
+        let picture = displayLayer?.sampleBufferRenderer.displayedPixelBuffer().map { Self.digest($0) }
         if let picture, picture == lastPicture { flushPictures() }
         lastPicture = picture
     }
