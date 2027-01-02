@@ -47,6 +47,10 @@ final class VLCPlayer {
     @ObservationIgnored private var seekTarget = 0.0
     @ObservationIgnored private var seekPictures = 0
     @ObservationIgnored private var seekedAt = ContinuousClock.now
+    /// libVLC に頼んで、まだ移り終えていない位置。
+    @ObservationIgnored private var requestedSeek: Double?
+    @ObservationIgnored private var seekRetries = 0
+    @ObservationIgnored private var seekTask: Task<Void, Never>?
     @ObservationIgnored private var openedAt = ContinuousClock.now
 
     private static let library: VLCLibrary = {
@@ -112,6 +116,9 @@ final class VLCPlayer {
         selectedAudio = 0
         audioTrackIDs = []
         textTrackIDs = []
+        seekTask?.cancel()
+        requestedSeek = nil
+        seekRetries = 0
         pendingSeek = startAt.flatMap { $0 > 1 ? $0 : nil }
         guard let media = VLCMedia(url: url) else { state = .failed("URL を開けません。"); return }
         media.addOption(":avcodec-hw=any")
@@ -138,28 +145,49 @@ final class VLCPlayer {
         state = .idle
     }
 
-    func seek(to seconds: Double) {
+    func seek(to seconds: Double, immediately: Bool = false) {
         guard isSeekable else { return }
         let t = min(max(seconds, 0), max(length - 1, 0))
-        player.time = VLCTime(int: Int32(clamping: Int((t * 1000).rounded())))
         time = t
+        seekTarget = t
         // 止めている間は時刻の通知が来ないので、待っている表示を出さない
-        if state == .playing {
-            seekTarget = t
-            seekPictures = pictures
-            seekedAt = .now
-            isSeeking = true
+        if state == .playing { isSeeking = true }
+        // 続けて動かしたときは、最後の位置だけを頼む
+        seekTask?.cancel()
+        seekTask = Task {
+            if !immediately { try? await Task.sleep(for: .milliseconds(300)) }
+            if !Task.isCancelled { requestSeek() }
         }
         view.pipMedia.invalidatePlaybackState()
+    }
+
+    /// libVLC は、前に頼んだ位置へ移り終えるまでに頼んだ分を捨てる。移り終えてから最後の位置を頼む。
+    private func requestSeek() {
+        guard requestedSeek == nil || state != .playing else { return }
+        requestedSeek = seekTarget
+        seekPictures = pictures
+        seekedAt = .now
+        // VLCKit は 0 を「時刻なし」と見なして動かさない
+        player.time = VLCTime(int: max(1, Int32(clamping: Int((seekTarget * 1000).rounded()))))
     }
 
     private var pictures: Int { Int(player.media?.statistics.displayedPictures ?? 0) }
 
     /// 動かした直後は、前の場面の時刻や途中の値が届く。動かした先の映像が出るまで、時刻は動かした先のままにする。
     private func finishSeek(at t: Double) -> Bool {
-        let waited = seekedAt.duration(to: .now)
-        let arrived = abs(t - seekTarget) < 20 && pictures > seekPictures + 2 && waited > .milliseconds(400)
-        guard arrived || waited > .seconds(30) else { return false }
+        guard let requested = requestedSeek else { return false }
+        let waited = seekedAt.duration(to: .now), shown = pictures - seekPictures
+        let arrived = abs(t - requested) < 20 && shown > 2 && waited > .milliseconds(400)
+        // 別の位置で再生が続いているなら、頼んだ分が捨てられている
+        let missed = !arrived && abs(t - requested) >= 20 && shown > 60 && waited > .seconds(3)
+        guard arrived || missed || waited > .seconds(30) else { return false }
+        requestedSeek = nil
+        if abs(seekTarget - requested) > 0.5 || missed, seekRetries < 3 {
+            if missed { seekRetries += 1 }
+            requestSeek()
+            return false
+        }
+        seekRetries = 0
         isSeeking = false
         return true
     }
@@ -253,7 +281,7 @@ final class VLCPlayer {
         if !isSeekable && player.isSeekable { isSeekable = true }
         if let s = pendingSeek, isSeekable, length > 0 {
             pendingSeek = nil
-            seek(to: s)
+            seek(to: s, immediately: true)
         }
         onTime?(time)
         syncPictureInPicture()
@@ -263,6 +291,12 @@ final class VLCPlayer {
         switch s {
         case .playing:
             state = .playing
+            // 止めている間に動かしていたら、動かした先の映像を待つ
+            if requestedSeek != nil, !isSeeking {
+                isSeeking = true
+                seekPictures = pictures
+                seekedAt = .now
+            }
             isSeekable = player.isSeekable
             updateTracks()
             applyCaptions()
