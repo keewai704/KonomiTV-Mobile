@@ -101,7 +101,8 @@ private struct LiveProgramInfo: View {
                     if model.isEDCB { RecordButton(program: p) }
                     NavigationLink(value: Route.programCaptures(
                         .init(networkID: p.networkID, serviceID: p.serviceID, eventID: p.eventID, startTime: p.startTime), p.title)) {
-                        Label("キャプチャ", systemImage: "photo.on.rectangle").frame(maxWidth: .infinity, minHeight: 30)
+                        Label("キャプチャ", systemImage: "photo.on.rectangle").lineLimit(1).minimumScaleFactor(0.7)
+                            .frame(maxWidth: .infinity, minHeight: 30)
                     }
                     .buttonStyle(.bordered)
                 }
@@ -155,6 +156,7 @@ private struct RecordButton: View {
                 if busy { ProgressView() } else {
                     Label(reservation == nil ? "録画開始" : reservation?.isRecordingInProgress == true ? "録画中" : "録画開始中…",
                           systemImage: reservation == nil ? "record.circle" : "record.circle.fill")
+                        .lineLimit(1).minimumScaleFactor(0.7)
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 30)

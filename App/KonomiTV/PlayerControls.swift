@@ -14,6 +14,8 @@ struct PlayerSurface: View {
     @Environment(AppSettings.self) private var settings
     @State private var showsCrop = false
     @State private var hideTask: Task<Void, Never>?
+    /// 最後にボタンを押した時刻。
+    @State private var pressedAt = ContinuousClock.now
     @State private var scrub: Double?
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var tiles = SeekTiles()
@@ -46,6 +48,8 @@ struct PlayerSurface: View {
             Color.clear
                 .contentShape(Outset(insets: bleed))
                 .onTapGesture {
+                    // ボタンを押した指のタップが、こちらにも届くことがある
+                    guard pressedAt.duration(to: .now) > .milliseconds(300) else { return }
                     withAnimation(.easeOut(duration: 0.2)) { showsControls.toggle() }
                     scheduleHide()
                 }
@@ -218,7 +222,7 @@ struct PlayerSurface: View {
     }
 
     private func transportButton(_ symbol: String, _ label: String, size: CGFloat, busy: Bool = false, action: @escaping () -> Void) -> some View {
-        Button { action(); scheduleHide() } label: {
+        Button { pressed(action) } label: {
             Group {
                 if busy { ProgressView().tint(.white) }
                 else { Image(systemName: symbol).font(size > 56 ? .title.weight(.medium) : .title3.weight(.medium)) }
@@ -274,7 +278,7 @@ struct PlayerSurface: View {
                     iconButton(settings.local.showsComments ? "text.bubble.fill" : "text.bubble",
                                settings.local.showsComments ? "コメントを隠す" : "コメントを表示") { settings.local.showsComments.toggle() }
                     if session.isLive, settings.local.dataBroadcasting {
-                        Button { session.toggleBML(); scheduleHide() } label: {
+                        Button { pressed { session.toggleBML() } } label: {
                             Group { if bml.state == .loading || bml.isOpening { ProgressView().tint(.white) } else { Text("d").font(.headline) } }
                                 .frame(width: 44, height: 44).contentShape(.rect)
                         }
@@ -406,15 +410,19 @@ struct PlayerSurface: View {
     private static func rateLabel(_ r: Float) -> String { r == 1 ? "標準" : "\(r.formatted())×" }
 
     private func iconButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
-        Button {
-            action()
-            scheduleHide()
-        } label: {
+        Button { pressed(action) } label: {
             Image(systemName: symbol).font(.body.weight(.medium)).frame(width: 44, height: 44).contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
         .accessibilityShowsLargeContentViewer { Label(label, systemImage: symbol) }
+    }
+
+    private func pressed(_ action: () -> Void) {
+        pressedAt = .now
+        showsControls = true
+        action()
+        scheduleHide()
     }
 
     private func scheduleHide(paused: Bool = false) {

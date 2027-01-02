@@ -142,7 +142,8 @@ final class VLCPlayer {
 
     func play() { player.play() }
     func pause() { if player.canPause { player.pause() } }
-    func togglePause() { player.isPlaying ? pause() : play() }
+    /// 読み込みの間は libVLC の isPlaying が false になるので、画面に出している状態で決める。
+    func togglePause() { state == .playing ? pause() : play() }
     func stop() {
         player.stop()
         state = .idle
