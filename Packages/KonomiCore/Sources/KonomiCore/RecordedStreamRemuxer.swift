@@ -54,10 +54,10 @@ public struct RecordedStreamRemuxer: Sendable {
             let control = bytes[at + 3] >> 4 & 3
             let body = at + 4 + (control & 2 != 0 ? 1 + Int(bytes[at + 4]) : 0)
             let packet = bytes[at..<(at + Self.packet)]
-            if starts, control & 1 != 0, body + 19 <= at + Self.packet, bytes[body] == 0, bytes[body + 1] == 0, bytes[body + 2] == 1 {
+            if starts, control & 1 != 0, body + 14 <= at + Self.packet, bytes[body] == 0, bytes[body + 1] == 0, bytes[body + 2] == 1 {
                 if videoPID == nil, bytes[body + 3] & 0xF0 == 0xE0 { videoPID = pid }
                 let flags = bytes[body + 7] >> 6
-                if flags & 2 != 0 {
+                if flags == 2 || flags == 3 && body + 19 <= at + Self.packet {
                     let raw = Self.timestamp(bytes, at: body + (flags == 3 ? 14 : 9))
                     if origin == nil, pid == videoPID { origin = raw }
                     open[pid] = units.count
