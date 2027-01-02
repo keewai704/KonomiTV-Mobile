@@ -170,7 +170,7 @@ final class OfflineVideoStore {
             tasks[id]?.cancel()
             tasks[id] = nil
             guard items.contains(where: { $0.id == id && ($0.state == .waiting || $0.state == .downloading) }) else { continue }
-            update(id) { $0.state = .failed; $0.error = "途中で中止されました" }
+            update(id) { $0.state = .failed; $0.error = "途中で中止されました"; $0.progress = 0; $0.bytes = 0 }
             try? FileManager.default.removeItem(at: folder(for: id))
         }
         active = nil
@@ -229,6 +229,7 @@ nonisolated final class OfflineDownload: NSObject, URLSessionDataDelegate, @unch
     private let report: @Sendable (OfflineDownload, Event) -> Void
     private let lock = NSLock()
     private var parser = OfflineStreamParser()
+    private var remuxer = RecordedStreamRemuxer()
     private var file: FileHandle?
     private var elapsed = 0.0
     private var bytes = 0
@@ -271,7 +272,8 @@ nonisolated final class OfflineDownload: NSObject, URLSessionDataDelegate, @unch
                 switch e {
                 case .metadata:
                     break
-                case .segment(_, let d, let payload):
+                case .segment(let index, let d, let raw):
+                    let payload = remuxer.remux(raw, sequence: index)
                     if file == nil {
                         let url = folder.appending(path: "video.ts")
                         FileManager.default.createFile(atPath: url.path, contents: nil)

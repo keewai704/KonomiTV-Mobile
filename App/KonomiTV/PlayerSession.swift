@@ -42,6 +42,8 @@ final class PlayerSession {
     @ObservationIgnored private var events: Task<Void, Never>?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     @ObservationIgnored private var hls: (id: String, quality: String)?
+    /// 録画番組の HLS を直して渡すための、アプリの中の URL。
+    @ObservationIgnored private var proxied: URL?
     @ObservationIgnored private var watched = 0.0
     @ObservationIgnored private var retries = 0
     @ObservationIgnored private var programEvent: Int?
@@ -126,7 +128,13 @@ final class PlayerSession {
     private func finish() {
         savePosition()
         events?.cancel()
+        closeStream()
+    }
+
+    private func closeStream() {
         hls = nil
+        if let proxied { Task { await RecordedStreamProxy.shared.close(proxied) } }
+        proxied = nil
     }
 
     func stop() {
@@ -145,7 +153,7 @@ final class PlayerSession {
         player.showsCaptions = settings.local.showsCaptions
         player.showsSuperimpose = isLive ? s.tvShowsSuperimpose : s.videoShowsSuperimpose
         events?.cancel()
-        hls = nil
+        closeStream()
         switch item {
         case .live(let c):
             // ラジオは映像がないので画質を選べない
@@ -164,8 +172,17 @@ final class PlayerSession {
             } else {
                 let session = (id: UUID().uuidString, quality: quality.path(hevc: stream.videoHEVC, film: stream.videoFilm))
                 hls = session
-                player.open(client.videoPlaylistURL(p.id, quality: session.quality, sessionID: session.id), live: false,
-                            captions: style, buffer: 1000, startAt: startAt)
+                let playlist = client.videoPlaylistURL(p.id, quality: session.quality, sessionID: session.id)
+                player.prepare()
+                events = Task {
+                    let url = await RecordedStreamProxy.shared.open(playlist)
+                    guard !Task.isCancelled, hls?.id == session.id else {
+                        if let url { await RecordedStreamProxy.shared.close(url) }
+                        return
+                    }
+                    proxied = url
+                    player.open(url ?? playlist, live: false, captions: style, buffer: 1000, startAt: startAt)
+                }
             }
         }
     }

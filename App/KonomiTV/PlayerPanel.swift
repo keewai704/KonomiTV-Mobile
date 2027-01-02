@@ -214,7 +214,9 @@ private struct ChannelListPanel: View {
         let lists = channelLists(session.channels, settings: settings.synced)
         let selected = filter ?? session.channel?.channel.type.rawValue ?? "GR"
         VStack(spacing: 0) {
-            FilterChips(items: lists.map { (id: $0.id, label: $0.label) }, selection: Binding(get: { selected }, set: { filter = $0 }))
+            if lists.count > 1 {
+                FilterChips(items: lists.map { (id: $0.id, label: $0.label) }, selection: Binding(get: { selected }, set: { filter = $0 }))
+            }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 6) {

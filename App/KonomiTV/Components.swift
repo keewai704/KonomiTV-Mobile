@@ -193,13 +193,15 @@ struct VideoCard: View {
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(2, reservesSpace: true)
                 .multilineTextAlignment(.leading)
-            Text(program.channelAndDate)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(2, reservesSpace: true)
-                .multilineTextAlignment(.leading)
-                // 右下に「…」を重ねる分
-                .padding(.trailing, 36)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(program.channel?.name ?? " ")
+                Text(program.startTime.shortDateTime)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            // 右下に「…」を重ねる分
+            .padding(.trailing, 36)
         }
         .contentShape(.rect)
     }

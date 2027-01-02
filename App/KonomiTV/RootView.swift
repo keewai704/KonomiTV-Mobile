@@ -150,6 +150,7 @@ struct MainTabs: View {
             if !shown, [.recordings, .series, .captures, .offline, .mylist, .history].contains(tab) { tab = .videos }
         }
         .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await RecordedStreamProxy.shared.recover() } }
             if phase == .active { Task { await model.refresh() } }
         }
     }

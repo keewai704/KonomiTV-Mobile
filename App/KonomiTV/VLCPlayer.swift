@@ -41,6 +41,8 @@ final class VLCPlayer {
     @ObservationIgnored private let player: VLCMediaPlayer
     @ObservationIgnored private let proxy = VLCPlayerDelegate()
     @ObservationIgnored private var pendingSeek: Double?
+    @ObservationIgnored private var textTrackIDs: [String] = []
+    @ObservationIgnored private var audioTrackIDs: [String] = []
     /// 動かした先と、動かしたときに描き終えていた枚数。
     @ObservationIgnored private var seekTarget = 0.0
     @ObservationIgnored private var seekPictures = 0
@@ -86,6 +88,14 @@ final class VLCPlayer {
         var isRounded: Bool { ["Maru", "Rounded", "Rd S"].contains { font.contains($0) } }
     }
 
+    /// 次の映像を開く準備の間、読み込み中にする。
+    func prepare() {
+        state = .loading
+        openedAt = .now
+        hasPicture = false
+        isSeeking = false
+    }
+
     /// `startAt` は録画番組の再生を始める位置 (秒)。`buffer` は先読みの長さ (ミリ秒)。
     func open(_ url: URL, live: Bool, captions: CaptionStyle, buffer: Int, startAt: Double? = nil) {
         state = .loading
@@ -99,14 +109,18 @@ final class VLCPlayer {
         hasCaptions = false
         hasSuperimpose = false
         audioTracks = []
+        selectedAudio = 0
+        audioTrackIDs = []
+        textTrackIDs = []
         pendingSeek = startAt.flatMap { $0 > 1 ? $0 : nil }
         guard let media = VLCMedia(url: url) else { state = .failed("URL を開けません。"); return }
         media.addOption(":avcodec-hw=any")
         media.addOption(":network-caching=\(buffer)")
         if live { media.addOption(":live-caching=\(buffer)") }
-        // 録画番組の HLS には PCR がなく、libVLC は音声の時刻で代用する。区切りの先頭では音声が映像より数秒先に並ぶので、
-        // その分だけ基準を遅らせないと、開いた直後とシークの後の映像が「遅れた」として捨てられ、黒いままになる
-        if !live { media.addOption(":ts-generated-pcr-offset=6000") }
+        // 字幕の ID を日本の放送の決まりで読む
+        if !live { media.addOption(":ts-standard=arib") }
+        // 古い版で保存した番組には PCR がなく、libVLC は音声の時刻で代用する。音声は映像より先に並ぶので、その分だけ基準を遅らせる
+        if url.isFileURL { media.addOption(":ts-generated-pcr-offset=6000") }
         // 字幕は libaribcaption で描く
         media.addOption(":aribcaption-font=\(captions.isRounded ? "Hiragino Maru Gothic ProN" : "Hiragino Sans")")
         if !captions.background { media.addOption(":aribcaption-ignore-background") }
@@ -145,7 +159,7 @@ final class VLCPlayer {
     private func finishSeek(at t: Double) -> Bool {
         let waited = seekedAt.duration(to: .now)
         let arrived = abs(t - seekTarget) < 20 && pictures > seekPictures + 2 && waited > .milliseconds(400)
-        guard arrived || waited > .seconds(15) else { return false }
+        guard arrived || waited > .seconds(30) else { return false }
         isSeeking = false
         return true
     }
@@ -157,6 +171,7 @@ final class VLCPlayer {
         guard tracks.indices.contains(index) else { return }
         tracks[index].isSelectedExclusively = true
         selectedAudio = index
+        audioTrackIDs = tracks.map(\.trackId)
     }
 
     func startPictureInPicture() { view.pipMedia.startPictureInPicture() }
@@ -197,11 +212,23 @@ final class VLCPlayer {
     private func updateTracks() {
         let audio = player.audioTracks
         audioTracks = audio.enumerated().map { i, t in Self.audioLabel(t.trackName, index: i) }
-        selectedAudio = audio.firstIndex { $0.isSelected } ?? 0
-        let count = player.textTracks.count
-        guard hasCaptions != (count > 0) || hasSuperimpose != (count > 1) else { return }
-        hasCaptions = count > 0
-        hasSuperimpose = count > 1
+        // 位置を動かすとトラックが作り直される。選んでいた音声に戻す
+        let audioIDs = audio.map(\.trackId)
+        if audioIDs != audioTrackIDs, selectedAudio > 0, audio.indices.contains(selectedAudio) {
+            if !audio[selectedAudio].isSelected { audio[selectedAudio].isSelectedExclusively = true }
+        } else {
+            selectedAudio = audio.firstIndex { $0.isSelected } ?? 0
+        }
+        audioTrackIDs = audioIDs
+        let text = player.textTracks
+        // 作り直しの途中で一瞬なくなっても、字幕のボタンは消さない
+        if !text.isEmpty || !isSeeking {
+            hasCaptions = !text.isEmpty
+            hasSuperimpose = text.count > 1
+        }
+        let textIDs = text.map(\.trackId)
+        guard textIDs != textTrackIDs else { return }
+        textTrackIDs = textIDs
         applyCaptions()
     }
 

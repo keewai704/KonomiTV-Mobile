@@ -247,11 +247,15 @@ final class VideoCommentFeed: CommentSource {
         do {
             let r = try await client.videoJikkyo(videoID)
             guard r.isSuccess else { status = .failed(r.detail); return }
-            all = r.comments.sorted { $0.time < $1.time }.enumerated().map { i, c in
-                LiveComment(id: i, text: c.text, userID: c.author, date: .now,
-                            style: CommentStyle(color: c.color, position: CommentStyle.Position(type: c.type),
-                                                size: CommentStyle.Size(rawValue: c.size) ?? .medium), time: c.time)
-            }
+            // 長い番組では十数万件になるので、画面の外で直す
+            all = await Task.detached {
+                r.comments.sorted { $0.time < $1.time }.enumerated().map { i, c in
+                    LiveComment(id: i, text: c.text, userID: c.author, date: .now,
+                                style: CommentStyle(color: c.color, position: CommentStyle.Position(type: c.type),
+                                                    size: CommentStyle.Size(rawValue: c.size) ?? .medium), time: c.time)
+                }
+            }.value
+            if Task.isCancelled { return }
             await apply(CommentFilter(settings.synced))
             status = .connected
         } catch {
@@ -291,7 +295,7 @@ final class VideoCommentFeed: CommentSource {
 
 extension CommentStyle.Position {
     /// 過去ログ API の type (top / right / bottom)。
-    init(type: String) {
+    nonisolated init(type: String) {
         switch type {
         case "top": self = .top
         case "bottom": self = .bottom
@@ -417,36 +421,76 @@ struct CommentPanel: View {
     @State private var follows = true
     @State private var showsMuteSettings = false
 
-    private var comments: [LiveComment] { session.isLive ? session.live.comments : session.past.comments }
+    /// 録画番組で一覧に並べる範囲。過去ログは十数万件になることがあり、すべて並べると画面が固まる。
+    @State private var window = 0..<0
+
+    private var all: [LiveComment] { session.isLive ? session.live.comments : session.past.comments }
+    private var comments: ArraySlice<LiveComment> {
+        let all = all
+        return session.isLive ? all[...] : all[window.clamped(to: 0..<all.count)]
+    }
     private var status: CommentStatus { session.isLive ? session.live.status : session.past.status }
     /// 追いかける先のコメント。
     private var target: Int? {
         if session.isLive { return comments.last?.id }
-        let i = session.past.passed - 1
-        return comments.indices.contains(i) ? comments[i].id : comments.first?.id
+        let all = session.past.comments
+        return all.isEmpty ? nil : all[min(max(session.past.passed - 1, 0), all.count - 1)].id
+    }
+
+    /// 再生位置が範囲の端に近づいたら、範囲を取り直す。
+    private func recenter() {
+        let count = session.past.comments.count, i = session.past.passed
+        let low = window.lowerBound == 0 || i - window.lowerBound > 100
+        let high = window.upperBound == count || window.upperBound - i > 100
+        if window.isEmpty || window.upperBound > count || !window.contains(max(i - 1, 0)) || !low || !high {
+            window = max(0, i - 400)..<min(count, i + 400)
+        }
+    }
+
+    private func follow(_ proxy: ScrollViewProxy) {
+        if !session.isLive { recenter() }
+        // 範囲を取り直したときは、並べ終えてから動かす
+        if let target { Task { proxy.scrollTo(target, anchor: .bottom) } }
     }
 
     var body: some View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
-                List(comments) { c in
-                    row(c)
-                        .id(c.id)
-                        .listRowBackground(c.id == target && !session.isLive ? Color.white.opacity(0.1) : .clear)
-                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                let target = self.target
+                List {
+                    if !session.isLive, window.lowerBound > 0, !comments.isEmpty {
+                        Button("前のコメントを表示") {
+                            follows = false
+                            let first = comments.first?.id
+                            window = max(0, window.lowerBound - 400)..<window.upperBound
+                            if let first { proxy.scrollTo(first, anchor: .top) }
+                        }
+                        .listRowBackground(Color.clear)
+                    }
+                    ForEach(comments) { c in
+                        row(c)
+                            .listRowBackground(c.id == target && !session.isLive ? Color.white.opacity(0.1) : .clear)
+                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                    }
+                    if !session.isLive, window.upperBound < session.past.comments.count, !comments.isEmpty {
+                        // 下まで来たら続きを並べる
+                        Color.clear.frame(height: 1)
+                            .listRowBackground(Color.clear)
+                            .onAppear { if !follows { window = window.lowerBound..<min(session.past.comments.count, window.upperBound + 400) } }
+                    }
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .environment(\.defaultMinListRowHeight, 32)
-                .onChange(of: target, initial: true) { _, id in
-                    if let id, follows { proxy.scrollTo(id, anchor: .bottom) }
-                }
+                .onChange(of: target, initial: true) { if follows { follow(proxy) } }
+                // ミュートで件数が変わったとき
+                .onChange(of: session.past.comments.count) { if !session.isLive { recenter() } }
                 .onScrollPhaseChange { _, phase in if phase == .interacting { follows = false } }
                 .overlay(alignment: .bottom) {
                     if !follows, !comments.isEmpty {
                         Button(session.isLive ? "最新のコメントへ" : "再生位置へ", systemImage: "arrow.down") {
                             follows = true
-                            if let target { proxy.scrollTo(target, anchor: .bottom) }
+                            follow(proxy)
                         }
                         .buttonStyle(.glass)
                         .padding(.bottom, 8)
