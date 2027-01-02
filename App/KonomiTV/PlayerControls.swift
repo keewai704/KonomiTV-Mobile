@@ -42,6 +42,14 @@ struct PlayerSurface: View {
             }
             .clipped()
             .padding(bleed.negated)
+            // ボタンの周りを触ったときにボタンが反応しないように、映像の側でもタップを受ける
+            Color.clear
+                .contentShape(Outset(insets: bleed))
+                .onTapGesture {
+                    withAnimation(.easeOut(duration: 0.2)) { showsControls.toggle() }
+                    scheduleHide()
+                }
+                .accessibilityHidden(true)
             status.padding(bleed.negated)
             // 隠している間も押せないだけで残し、画面の読み上げには出さない
             controls
@@ -50,10 +58,6 @@ struct PlayerSurface: View {
                 .accessibilityHidden(!showsControls)
         }
         .contentShape(Outset(insets: bleed))
-        .onTapGesture {
-            withAnimation(.easeOut(duration: 0.2)) { showsControls.toggle() }
-            scheduleHide()
-        }
         // 標準のプレーヤーと同じく、下へ払って閉じる。シークバーから始めた動きは除く
         .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { g in
             let d = g.translation

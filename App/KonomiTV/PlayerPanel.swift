@@ -100,7 +100,7 @@ private struct LiveProgramInfo: View {
                 HStack(spacing: 8) {
                     if model.isEDCB { RecordButton(program: p) }
                     NavigationLink(value: Route.programCaptures(
-                        .init(networkID: p.networkID, serviceID: p.serviceID, eventID: p.eventID), p.title)) {
+                        .init(networkID: p.networkID, serviceID: p.serviceID, eventID: p.eventID, startTime: p.startTime), p.title)) {
                         Label("キャプチャ", systemImage: "photo.on.rectangle").frame(maxWidth: .infinity, minHeight: 30)
                     }
                     .buttonStyle(.bordered)

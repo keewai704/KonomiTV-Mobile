@@ -180,6 +180,7 @@ final class VLCPlayer {
         // アプリが裏にある間は描かれない。最後の数秒は映像が先に終わることがある
         let drawing = state == .playing && hasPicture && n > 0 && UIApplication.shared.applicationState == .active
             && (isLive || time < length - 10)
+        if drawing, !isSeeking { view.flushIfFrozen() }
         if !drawing || n != lastPictures {
             lastPictures = n
             progressedAt = .now
@@ -208,6 +209,7 @@ final class VLCPlayer {
         }
         seekRetries = 0
         isSeeking = false
+        view.flushPictures()
         return true
     }
 
@@ -309,6 +311,7 @@ final class VLCPlayer {
     private func update(_ s: VLCMediaPlayerState) {
         switch s {
         case .playing:
+            if state == .paused { view.flushPictures() }
             state = .playing
             // 止めている間に動かしていたら、動かした先の映像を待つ
             if requestedSeek != nil, !isSeeking {

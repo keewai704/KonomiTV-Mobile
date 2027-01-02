@@ -218,10 +218,13 @@ public struct CaptureQuery: Sendable, Hashable {
         public var networkID: Int
         public var serviceID: Int
         public var eventID: Int
-        public init(networkID: Int, serviceID: Int, eventID: Int) {
+        /// event_id は使い回されるので、サーバーは開始時刻も求める。
+        public var startTime: Date
+        public init(networkID: Int, serviceID: Int, eventID: Int, startTime: Date) {
             self.networkID = networkID
             self.serviceID = serviceID
             self.eventID = eventID
+            self.startTime = startTime
         }
     }
 
@@ -242,6 +245,7 @@ public struct CaptureQuery: Sendable, Hashable {
             add("network_id", String(event.networkID))
             add("service_id", String(event.serviceID))
             add("event_id", String(event.eventID))
+            add("start_time", ServerDate.format(event.startTime))
         }
         if favoritesOnly { add("is_favorite", "true") }
         for id in tagIDs.sorted() { add("tag_ids", String(id)) }
