@@ -121,7 +121,7 @@ struct AccountInfoScreen: View {
                     TextField("ユーザー名", text: $name).multilineTextAlignment(.trailing)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                 }
-                LabeledContent("新しいパスワード") {
+                LabeledContent("新パスワード") {
                     SecureField("変更しない", text: $password).multilineTextAlignment(.trailing).textContentType(.newPassword)
                 }
                 Button("保存") { Task { await save() } }

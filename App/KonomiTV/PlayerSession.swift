@@ -46,6 +46,9 @@ final class PlayerSession {
     @ObservationIgnored private var proxied: URL?
     @ObservationIgnored private var watched = 0.0
     @ObservationIgnored private var retries = 0
+    /// 映像が止まって開き直した回数と、最後に開き直した時刻。
+    @ObservationIgnored private var stalls = 0
+    @ObservationIgnored private var stalledAt = ContinuousClock.now
     @ObservationIgnored private var programEvent: Int?
 
     private var client: APIClient? { model?.client }
@@ -70,6 +73,7 @@ final class PlayerSession {
         streamStatus = nil
         watched = 0
         retries = 0
+        stalls = 0
         lanes.clear()
         var jobs: [Task<Void, Never>] = []
         defer { jobs.forEach { $0.cancel() } }
@@ -107,6 +111,13 @@ final class PlayerSession {
     private func tick() async {
         nowPlaying.update(title: title, subtitle: subtitle, player: player)
         if player.state == .playing { watched += 5 }
+        if stalledAt.duration(to: .now) > .seconds(120) { stalls = 0 }
+        if player.isStuck(), stalls < 3 {
+            stalls += 1
+            stalledAt = .now
+            restart()
+            return
+        }
         if let p = video {
             if let hls { try? await client?.keepVideoStreamAlive(p.id, quality: hls.quality, sessionID: hls.id) }
             // 本家と同じく、30 秒以上見た番組だけを履歴に残す

@@ -180,7 +180,7 @@ struct PlayerSurface: View {
                             Button("コメントも入れてキャプチャ", systemImage: "text.bubble") { Task { await session.capture(withComments: true) } }
                         }
                 }
-                optionsMenu.glassEffect(.clear.interactive(), in: .circle)
+                optionsMenu.glassEffect(.clear, in: .circle)
             }
         }
         .padding(.horizontal, 10)
@@ -222,7 +222,7 @@ struct PlayerSurface: View {
             .frame(width: size, height: size).contentShape(.circle)
         }
         .buttonStyle(.plain)
-        .glassEffect(.clear.interactive(), in: .circle)
+        .glassEffect(.clear, in: .circle)
         .accessibilityLabel(busy ? "読み込み中" : label)
     }
 
@@ -288,12 +288,13 @@ struct PlayerSurface: View {
         .fixedSize()
     }
 
+    /// 触れて動くガラスは短いタップを取りこぼすので、動かないガラスに載せる。
     private func glassGroup<V: View>(@ViewBuilder _ content: () -> V) -> some View {
-        HStack(spacing: 0, content: content).padding(.horizontal, 4).glassEffect(.clear.interactive(), in: .capsule)
+        HStack(spacing: 0, content: content).padding(.horizontal, 4).glassEffect(.clear, in: .capsule)
     }
 
     private func circleButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
-        iconButton(symbol, label, action: action).glassEffect(.clear.interactive(), in: .circle)
+        iconButton(symbol, label, action: action).glassEffect(.clear, in: .circle)
     }
 
     private func toggleCaptions() {

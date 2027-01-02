@@ -211,7 +211,10 @@ struct TimetableScreen: View {
                 start(try await fetch(day), day: day, source: key)
             }
             guard let origin else { return }
-            for i in neededDays where tables[i] == nil || stale.contains(i) {
+            // 見えている日を先に読み、前後の日も続けて読んでおく
+            let near = max(0, neededDays.lowerBound - 1)...min(dayCount - 1, neededDays.upperBound + 1)
+            let order = [shownDay] + Array(neededDays) + Array(near)
+            for i in order where tables[i] == nil || stale.contains(i) {
                 let t = try await fetch(origin.addingTimeInterval(Double(i) * 86400))
                 tables[i] = t
                 stale.remove(i)

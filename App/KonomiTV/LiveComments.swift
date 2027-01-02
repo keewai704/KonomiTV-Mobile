@@ -509,7 +509,7 @@ struct CommentPanel: View {
                     if phase == .interacting { follows = false }
                     // 自分で末尾まで戻ったら、また追いかける
                     let g = context.geometry
-                    if phase == .idle, session.isLive, !follows, g.visibleRect.maxY > g.contentSize.height - 40 { follows = true }
+                    if phase == .idle, session.isLive, !follows, g.visibleRect.maxY > g.contentSize.height - 200 { follows = true }
                 }
                 .onChange(of: follows, initial: true) { _, on in session.live.isReadingBack = !on }
                 .onDisappear { session.live.isReadingBack = false }

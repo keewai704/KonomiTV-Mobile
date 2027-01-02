@@ -52,6 +52,9 @@ final class VLCPlayer {
     @ObservationIgnored private var seekRetries = 0
     @ObservationIgnored private var seekTask: Task<Void, Never>?
     @ObservationIgnored private var openedAt = ContinuousClock.now
+    /// 最後に見た枚数と、それが増えた時刻。
+    @ObservationIgnored private var lastPictures = 0
+    @ObservationIgnored private var progressedAt = ContinuousClock.now
 
     private static let library: VLCLibrary = {
         let l = VLCLibrary(options: ["--no-video-title-show", "--no-snapshot-preview"])
@@ -171,6 +174,22 @@ final class VLCPlayer {
         player.time = VLCTime(int: max(1, Int32(clamping: Int((seekTarget * 1000).rounded()))))
     }
 
+    /// 再生中なのに映像が進まなくなったか。数秒ごとに呼ぶ。
+    func isStuck() -> Bool {
+        let n = pictures
+        // アプリが裏にある間は描かれない。最後の数秒は映像が先に終わることがある
+        let drawing = state == .playing && hasPicture && n > 0 && UIApplication.shared.applicationState == .active
+            && (isLive || time < length - 10)
+        if !drawing || n != lastPictures {
+            lastPictures = n
+            progressedAt = .now
+            return false
+        }
+        // 位置を動かした直後は、サーバーが変換を始めるまで待つ
+        let since = isSeeking ? max(progressedAt, seekedAt) : progressedAt
+        return since.duration(to: .now) > .seconds(isSeeking ? 25 : 14)
+    }
+
     private var pictures: Int { Int(player.media?.statistics.displayedPictures ?? 0) }
 
     /// 動かした直後は、前の場面の時刻や途中の値が届く。動かした先の映像が出るまで、時刻は動かした先のままにする。
@@ -180,7 +199,7 @@ final class VLCPlayer {
         let arrived = abs(t - requested) < 20 && shown > 2 && waited > .milliseconds(400)
         // 別の位置で再生が続いているなら、頼んだ分が捨てられている
         let missed = !arrived && abs(t - requested) >= 20 && shown > 60 && waited > .seconds(3)
-        guard arrived || missed || waited > .seconds(30) else { return false }
+        guard arrived || missed || waited > .seconds(45) else { return false }
         requestedSeek = nil
         if abs(seekTarget - requested) > 0.5 || missed, seekRetries < 3 {
             if missed { seekRetries += 1 }

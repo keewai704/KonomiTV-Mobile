@@ -242,6 +242,7 @@ struct VideoInfoView: View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(program.title.withoutProgramMarks).font(.title3.bold()).textSelection(.enabled)
+                if inPlayer, let c = program.channel { ChannelLogo(channel: c, height: 24) }
                 Text([program.channel?.name, "\(program.startTime.longDateTime) 〜 \(program.endTime.hourMinute) (\(Format.duration(program.duration)))"]
                     .compactMap { $0 }.joined(separator: "・"))
                     .font(.subheadline)
